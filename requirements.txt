@@ -1,28 +1,17 @@
 # COVID-19 Cough Classification Project
-# Required dependencies with GPU support
+# Coswara Dataset
 
+# Core
 numpy>=1.21.0
 pandas>=1.3.0
+tqdm>=4.62.0
+
+# Audio Processing
 librosa>=0.9.0
 soundfile>=0.10.0
-pydub>=0.25.0
 
-# PyTorch with CUDA support
+# PyTorch (GPU)
 torch>=2.0.0
-torchaudio>=2.0.0
-torchvision>=0.15.0
 
 # Machine Learning
 scikit-learn>=1.0.0
-
-# Visualization
-matplotlib>=3.5.0
-seaborn>=0.11.0
-
-# Progress bar
-tqdm>=4.62.0
-
-# Audio processing
-audioread>=2.1.0
-PyWavelets>=1.4.0     # For Scalogram (CWT) feature extraction
-noisereduce>=2.0.0    # For audio enhancement (noise reduction)

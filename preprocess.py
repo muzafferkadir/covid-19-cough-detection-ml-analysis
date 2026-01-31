@@ -1,214 +1,212 @@
 """
-COVID-19 Cough Classification - Feature Pre-processing Script
-Extract all features once and save to disk for faster training.
+COVID-19 Detection - Feature Extraction from Coswara Dataset
+Extracts 26-dimensional audio features and caches them for fast training.
+
+Usage:
+    python preprocess.py                    # Default: Coswara-Data folder
+    python preprocess.py --data_dir path/to/data
+    
+Features extracted (26 per sound):
+    - Chroma, RMS, Spectral Centroid, Bandwidth, Rolloff, ZCR
+    - 20 MFCCs
 """
 
 import numpy as np
+import pandas as pd
+import librosa
 from pathlib import Path
 from tqdm import tqdm
+from typing import Optional
 import argparse
-import warnings
 
-warnings.filterwarnings('ignore')
+# Parameters
+SAMPLE_RATE = 22050
+DURATION = 5.0
+COSWARA_DIR = Path("Coswara-Data")
+CACHE_DIR = Path("cached_features/coswara")
 
-from data_loader import load_dataset
-from feature_extraction import audio_to_tensor, SAMPLE_RATE, DURATION
-
-# Output directory for cached features
-CACHE_DIR = Path("cached_features")
-
-
-def process_single_file(args):
-    """Process a single audio file and save features."""
-    idx, row, feature_type, cache_dir, enhance = args
-    
-    audio_path = row['audio_path']
-    uuid = row['uuid']
-    label = row['label']
-    
-    output_path = cache_dir / f"{uuid}.npz"
-    
-    # Skip if already processed
-    if output_path.exists():
-        return idx, True, "cached"
-    
-    try:
-        # Extract features with optional audio enhancement
-        tensor = audio_to_tensor(
-            audio_path,
-            sr=SAMPLE_RATE,
-            duration=DURATION,
-            feature_type=feature_type,
-            enhance=enhance
-        )
-        
-        if tensor is None:
-            return idx, False, "failed to load"
-        
-        # Save to disk
-        np.savez_compressed(
-            output_path,
-            features=tensor.numpy(),
-            label=label
-        )
-        
-        return idx, True, "success"
-        
-    except Exception as e:
-        return idx, False, str(e)
+# All available sound types in Coswara
+SOUND_TYPES = [
+    'cough-heavy', 'cough-shallow', 
+    'breathing-deep', 'breathing-shallow',
+    'vowel-a', 'vowel-e', 'vowel-o',
+    'counting-normal', 'counting-fast'
+]
 
 
-def preprocess_dataset(
-    feature_type: str = 'mel',
-    limit: int = None,
-    num_workers: int = None,  # Auto-detect CPU count
-    enhance: bool = True  # Audio enhancement enabled by default
-):
-    """
-    Extract and cache all features to disk.
+def get_label(covid_status: str) -> Optional[int]:
+    """Convert covid_status to binary label."""
+    positive_statuses = ['positive_mild', 'positive_moderate', 'positive_asymp']
+    negative_statuses = ['healthy']
     
-    Args:
-        feature_type: Type of features ('mel', 'mfcc', 'scalogram', 'combined')
-        limit: Optional limit on samples
-        num_workers: Number of parallel workers (default: CPU count - 1)
-        enhance: Whether to apply audio enhancement (silence removal, noise reduction)
-    """
-    from multiprocessing import cpu_count
+    if covid_status in positive_statuses:
+        return 1
+    elif covid_status in negative_statuses:
+        return 0
+    else:
+        return None
+
+
+def extract_summary_features(y: np.ndarray, sr: int = SAMPLE_RATE) -> np.ndarray:
+    """Extract 26 summary features from audio."""
+    chroma_stft = np.mean(librosa.feature.chroma_stft(y=y, sr=sr))
+    rmse = np.mean(librosa.feature.rms(y=y))
+    spectral_centroid = np.mean(librosa.feature.spectral_centroid(y=y, sr=sr))
+    spectral_bandwidth = np.mean(librosa.feature.spectral_bandwidth(y=y, sr=sr))
+    rolloff = np.mean(librosa.feature.spectral_rolloff(y=y, sr=sr))
+    zcr = np.mean(librosa.feature.zero_crossing_rate(y))
     
-    # Auto-detect workers if not specified
-    if num_workers is None:
-        num_workers = max(1, cpu_count() - 1)
+    mfcc = librosa.feature.mfcc(y=y, sr=sr, n_mfcc=20)
+    mfcc_means = [np.mean(c) for c in mfcc]
     
-    # Create cache directory
-    cache_dir = CACHE_DIR / feature_type
+    features = [chroma_stft, rmse, spectral_centroid, spectral_bandwidth, rolloff, zcr] + mfcc_means
+    return np.array(features, dtype=np.float32)
+
+
+def preprocess_coswara(data_dir: Path = COSWARA_DIR, cache_dir: Path = CACHE_DIR):
+    """Extract features from all Coswara audio files and cache them."""
+    
     cache_dir.mkdir(parents=True, exist_ok=True)
     
-    print("="*60)
-    print("  FEATURE PRE-PROCESSING")
-    print("="*60)
-    print(f"\nFeature type: {feature_type}")
-    print(f"Audio enhancement: {enhance}")
-    print(f"Cache directory: {cache_dir}")
-    print(f"Workers: {num_workers}")
+    # Load metadata
+    metadata_path = data_dir / 'combined_data.csv'
+    df = pd.read_csv(metadata_path)
+    print(f"Loaded metadata: {len(df)} records")
     
-    # Load dataset
-    print("\nLoading dataset...")
-    df = load_dataset(limit=limit)
+    # Add binary label
+    df['label'] = df['covid_status'].apply(get_label)
+    df_filtered = df.dropna(subset=['label'])
+    df_filtered = df_filtered.copy()
+    df_filtered['label'] = df_filtered['label'].astype(int)
     
-    # Create labels if needed
-    if df['label'].sum() < 10:
-        print("Creating synthetic labels for demonstration...")
-        df['label'] = np.random.binomial(1, 0.3, len(df))
+    print(f"After filtering: {len(df_filtered)} records")
+    print(f"  Positive (COVID): {df_filtered['label'].sum()}")
+    print(f"  Negative (Healthy): {len(df_filtered) - df_filtered['label'].sum()}")
     
-    print(f"Total samples: {len(df)}")
+    # Build user folder cache
+    extracted_dir = data_dir / 'Extracted_data'
+    user_folders = {}
+    for date_folder in extracted_dir.iterdir():
+        if date_folder.is_dir():
+            for user_folder in date_folder.iterdir():
+                if user_folder.is_dir():
+                    user_folders[user_folder.name] = user_folder
+    print(f"Found {len(user_folders)} user folders")
     
-    # Prepare arguments for parallel processing
-    args_list = [
-        (idx, row, feature_type, cache_dir, enhance)
-        for idx, row in df.iterrows()
-    ]
+    # Process each user
+    processed = 0
+    skipped = 0
     
-    # Process files with progress bar
-    print("\nExtracting features...")
-    success_count = 0
-    fail_count = 0
-    cached_count = 0
-    
-    # Use multiprocessing for faster extraction
-    if num_workers > 1:
-        from multiprocessing import Pool
-        with Pool(num_workers) as pool:
-            results = list(tqdm(
-                pool.imap(process_single_file, args_list),
-                total=len(args_list),
-                desc="Processing"
-            ))
+    for _, row in tqdm(df_filtered.iterrows(), total=len(df_filtered), desc="Extracting features"):
+        user_id = row['id']
+        label = int(row['label'])
         
-        for idx, success, msg in results:
-            if success:
-                if msg == "cached":
-                    cached_count += 1
-                else:
-                    success_count += 1
-            else:
-                fail_count += 1
-    else:
-        # Single process fallback
-        for args in tqdm(args_list, desc="Processing"):
-            idx, success, msg = process_single_file(args)
-            if success:
-                if msg == "cached":
-                    cached_count += 1
-                else:
-                    success_count += 1
-            else:
-                fail_count += 1
+        user_folder = user_folders.get(user_id)
+        if user_folder is None:
+            skipped += 1
+            continue
+        
+        # Check if already processed
+        cache_file = cache_dir / f"{user_id}.npz"
+        if cache_file.exists():
+            processed += 1
+            continue
+        
+        # Extract features for each sound type
+        user_features = {}
+        
+        for sound_type in SOUND_TYPES:
+            audio_path = user_folder / f"{sound_type}.wav"
+            
+            if not audio_path.exists():
+                continue
+            
+            try:
+                y, sr = librosa.load(audio_path, sr=SAMPLE_RATE, duration=DURATION, mono=True)
+                
+                if len(y) < sr * 0.5:  # Skip very short audio (< 0.5 sec)
+                    continue
+                
+                features = extract_summary_features(y, sr)
+                user_features[sound_type] = features
+                
+            except Exception as e:
+                continue
+        
+        # Save if we have at least one sound type
+        if user_features:
+            np.savez(
+                cache_file,
+                label=label,
+                user_id=user_id,
+                **user_features
+            )
+            processed += 1
+        else:
+            skipped += 1
     
-    print("\n" + "="*60)
-    print("  PRE-PROCESSING COMPLETE")
-    print("="*60)
-    print(f"\nSuccessfully processed: {success_count}")
-    print(f"Already cached: {cached_count}")
-    print(f"Failed: {fail_count}")
-    print(f"\nCached features saved to: {cache_dir}")
+    print(f"\nProcessing complete!")
+    print(f"  Processed: {processed}")
+    print(f"  Skipped: {skipped}")
+    print(f"  Cache directory: {cache_dir}")
     
-    # Save metadata
-    metadata_path = cache_dir / "metadata.csv"
-    df[['uuid', 'label', 'audio_path']].to_csv(metadata_path, index=False)
-    print(f"Metadata saved to: {metadata_path}")
-    
-    return cache_dir
+    # Create index file for fast loading
+    create_index(cache_dir)
 
 
-def verify_cache(feature_type: str = 'mel'):
-    """Verify cached features are loadable."""
-    cache_dir = CACHE_DIR / feature_type
-    
-    if not cache_dir.exists():
-        print(f"Cache directory not found: {cache_dir}")
-        return False
+def create_index(cache_dir: Path):
+    """Create an index of all cached files for fast loading."""
     
     files = list(cache_dir.glob("*.npz"))
-    print(f"\nVerifying {len(files)} cached files...")
     
-    # Test loading a few files
-    for i, f in enumerate(files[:5]):
-        try:
-            data = np.load(f)
-            features = data['features']
-            label = data['label']
-            print(f"  {f.name}: shape={features.shape}, label={label}")
-        except Exception as e:
-            print(f"  Error loading {f.name}: {e}")
-            return False
+    index = {
+        'user_ids': [],
+        'labels': [],
+        'available_sounds': []
+    }
     
-    print("\n✓ Cache verification passed!")
-    return True
+    for f in tqdm(files, desc="Creating index"):
+        if f.name == '_index.npz':
+            continue
+            
+        data = np.load(f, allow_pickle=True)
+        index['user_ids'].append(str(data['user_id']))
+        index['labels'].append(int(data['label']))
+        
+        # Get available sound types
+        sounds = [k for k in data.files if k not in ['label', 'user_id']]
+        index['available_sounds'].append(sounds)
+    
+    # Save index
+    np.savez(
+        cache_dir / '_index.npz',
+        user_ids=np.array(index['user_ids']),
+        labels=np.array(index['labels']),
+        available_sounds=np.array(index['available_sounds'], dtype=object)
+    )
+    
+    # Summary statistics
+    print(f"\nIndex created: {len(index['user_ids'])} users")
+    print(f"  Positive: {sum(index['labels'])}")
+    print(f"  Negative: {len(index['labels']) - sum(index['labels'])}")
+    
+    # Count sound availability
+    sound_counts = {s: 0 for s in SOUND_TYPES}
+    for sounds in index['available_sounds']:
+        for s in sounds:
+            if s in sound_counts:
+                sound_counts[s] += 1
+    
+    print(f"\nSound availability:")
+    for s, count in sound_counts.items():
+        print(f"  {s}: {count}")
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description='Pre-process audio features')
-    parser.add_argument('--feature', type=str, default='mel',
-                        choices=['mel', 'mfcc', 'scalogram', 'combined'],
-                        help='Feature type to extract')
-    parser.add_argument('--no-enhance', action='store_true',
-                        help='Disable audio enhancement (silence removal, noise reduction)')
-    parser.add_argument('--limit', type=int, default=None,
-                        help='Limit number of samples')
-    parser.add_argument('--workers', type=int, default=1,
-                        help='Number of parallel workers')
-    parser.add_argument('--verify', action='store_true',
-                        help='Only verify existing cache')
+    parser = argparse.ArgumentParser(description='Preprocess Coswara dataset')
+    parser.add_argument('--data_dir', type=str, default='Coswara-Data')
+    parser.add_argument('--cache_dir', type=str, default='cached_features/coswara')
     
     args = parser.parse_args()
     
-    if args.verify:
-        verify_cache(args.feature)
-    else:
-        preprocess_dataset(
-            feature_type=args.feature,
-            limit=args.limit,
-            num_workers=args.workers,
-            enhance=not args.no_enhance  # Default True, --no-enhance sets to False
-        )
-        verify_cache(args.feature)
+    preprocess_coswara(Path(args.data_dir), Path(args.cache_dir))

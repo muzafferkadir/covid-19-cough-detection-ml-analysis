@@ -1,118 +1,115 @@
-# COVID-19 Öksürük Sınıflandırma Projesi 🦠
+# COVID-19 �ks�r�k Siniflandirma Projesi 
 
-Bu proje, öksürük seslerinden COVID-19 tespiti yapmak için derin öğrenme modelleri kullanır. **COUGHVID** veri seti üzerinde eğitilmiştir.
+�ks�r�k ve nefes seslerinden COVID-19 tespiti yapan derin �grenme projesi.
 
-## � Veri Seti İndirme
+**Veri Seti:** [Coswara](https://github.com/iiscleap/Coswara-Data) - PCR test sonu�lariyla dogrulanmis etiketler  
+**En Iyi Sonu�:** AUC 0.86, F1 0.70, Accuracy 82%
 
-Eğer `coughvid_20211012/` klasörü yoksa, COUGHVID veri setini buradan indirin:
+##  Hizli Baslangi� (Sifirdan)
 
-**🔗 [COUGHVID Dataset - Zenodo](https://zenodo.org/records/7024894)**
-
-İndirdikten sonra dosyaları `coughvid_20211012/` klasörüne çıkarın.
-
-## �🚀 Hızlı Başlangıç
-
-### 1. Kurulum
+### 1. Projeyi klonla
 
 ```powershell
-# Virtual environment oluştur (Python 3.12 ile)
+git clone <repo-url>
+cd anomali
+```
+
+### 2. Ortami kur
+
+```powershell
+# Virtual environment
 py -3.12 -m venv venv
 .\venv\Scripts\Activate.ps1
 
-# Temel kütüphaneleri kur
+# K�t�phaneler
 pip install -r requirements.txt
 
-# CUDA destekli PyTorch kur
-pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
+# PyTorch (CUDA i�in)
+pip install torch --index-url https://download.pytorch.org/whl/cu121
 ```
 
-### 2. Veri Hazırlama (Bir kez yapılır)
-
-Ses dosyalarından özellikleri çıkarıp diske kaydeder (önbellekleme).
-
-**Audio Enhancement varsayılan olarak açıktır:**
-
-- ✅ Sessizlik kaldırma (Silence Removal)
-- ✅ Gürültü azaltma (Noise Reduction)  
-- ✅ Peak normalization
+### 3. Otomatik Kurulum
 
 ```powershell
-# Tüm özellikleri çıkar (Audio Enhancement dahil)
-python preprocess.py --feature mel --workers 8
-# MFCC
-python preprocess.py --feature mfcc --workers 8
-# Scalogram (daha yavaş ama yine de paralel)
-python preprocess.py --feature scalogram --workers 8
-# Combined
-python preprocess.py --feature combined --workers 8
-
-# Tek satırda hepsini çalıştır:
-python preprocess.py --feature mel; python preprocess.py --feature mfcc; python preprocess.py --feature scalogram; python preprocess.py --feature combined
-
-# Enhancement OLMADAN çıkarmak için (karşılaştırma amaçlı):
-python preprocess.py --feature mel --no-enhance
+python setup.py
 ```
 
-### 3. Modeli Eğitme
+Bu komut:
+- Coswara veri setini indirir (~5GB)
+- Ses dosyalarini �ikarir
+- �zellikleri extract eder
 
-Önbelleklenmiş verilerle model eğitimi (RTX 4070 SUPER ile epoch başına ~15 sn).
+### 4. Egitim
 
 ```powershell
-# CNN2D modelini Mel özellikleri ile eğit
-python train.py --model cnn2d --feature mel --epochs 30
+# Tek ses tipi ile hizli test
+python train.py --sounds cough-heavy --epochs 50
 
-# ResNet-50 (Transfer Learning) ile eğit
-python train.py --model resnet50 --feature mel --epochs 30
-
-# CRNN (CNN + BiLSTM) modelini Scalogram ile eğit
-python train.py --model crnn --feature scalogram --epochs 30
+# T�m ses tipleri (en iyi sonu� - AUC 0.86)
+python train.py --sounds cough-heavy cough-shallow breathing-deep breathing-shallow vowel-a vowel-e vowel-o counting-normal counting-fast
 ```
 
-## 🧠 Modeller
+##  Modeller
 
-| Model | Açıklama | Parametreler | Kullanım Alanı |
-|-------|----------|--------------|----------------|
-| **CNN2D** | 2D konvolüsyonel ağ | ~1.7M | Genel amaçlı, hızlı |
-| **ResNet-50** | Transfer Learning (ImageNet) | ~24M | En yüksek performans |
-| **CRNN** | CNN + BiLSTM + Attention | ~2M | Zaman serisi analizi |
-| **CNN1D** | 1D konvolüsyonel ağ | ~1.5M | Ham ses sinyali |
+| Model | AUC | F1 | Parametreler |
+|-------|-----|----|--------------| 
+| **MLP**  | 0.86 | 0.70 | 293K |
+| Wider MLP | 0.85 | 0.68 | 933K |
+| CNN1D | 0.85 | 0.68 | 306K |
+| LSTM | 0.81 | 0.67 | 588K |
+| Transformer | 0.79 | 0.65 | 277K |
+| CRNN | 0.73 | 0.51 | 242K |
 
-## 🎵 Özellik Türleri
+##  Ses Tipleri
 
-| Özellik | Açıklama | Boyut |
-|---------|----------|-------|
-| **mel** | Mel-spektrogram | 128 x 259 |
-| **mfcc** | MFCC + delta + delta2 | 120 x 259 |
-| **scalogram** | Wavelet Transform (CWT) | 128 x 130 |
-| **combined** | Mel + MFCC + ZCR | 249 x 259 |
+| Tip | A�iklama |
+|-----|----------|
+| `cough-heavy` | G��l� �ks�r�k |
+| `cough-shallow` | Hafif �ks�r�k |
+| `breathing-deep` | Derin nefes |
+| `breathing-shallow` | Y�zeysel nefes |
+| `vowel-a/e/o` | Sesli harf sesleri |
+| `counting-normal/fast` | Sayi sayma |
 
-## 📂 Dosya Yapısı
+##  Dosya Yapisi
 
 ```
 anomali/
-├── preprocess.py          # Özellik çıkarma + Audio Enhancement
-├── train.py               # Model eğitimi (FocalLoss + cached data)
-├── models.py              # CNN1D, CNN2D, CRNN, ResNet-50
-├── feature_extraction.py  # Mel, MFCC, Scalogram, Audio Enhancement
-├── data_loader.py         # COUGHVID veri yükleyici
-├── evaluate.py            # Metrik hesaplamaları
-├── cached_features/       # Önbelleklenmiş özellikler
-│   ├── mel/
-│   ├── mfcc/
-│   ├── scalogram/
-│   └── combined/
-└── results/               # Eğitim sonuçları
+ setup.py               # Otomatik kurulum
+ preprocess.py          # �zellik �ikarma
+ train.py               # Model egitimi
+ requirements.txt       # Bagimliliklar
+ Coswara-Data/          # Veri seti (otomatik indirilir)
+    combined_data.csv
+    Extracted_data/
+ cached_features/       # �nbellek
+     coswara/
 ```
 
-## 📊 Sonuçlar
+##  Sonu�lar
 
-Eğitim sonuçları ve grafikler `results/` klasörüne kaydedilir:
+T�m 9 ses tipi kullanildiginda (234 �zellik):
 
-- `training_history.png`: Loss ve Accuracy grafikleri
-- `confusion_matrix.png`: Hata matrisi
-- `results.json`: Sayısal test sonuçları
+```
+Test Results:
+  Accuracy:  0.8176
+  Precision: 0.7471
+  Recall:    0.6566
+  F1 Score:  0.6989
+  ROC-AUC:   0.8629
+
+Confusion Matrix:
+  TN:  186 | FP:   22
+  FN:   34 | TP:   65
+```
+
+##  Notlar
+
+- **Veri seti:** ~2000 hasta (680 pozitif, 1400 negatif)
+- **Egitim s�resi:** ~15 saniye (RTX 4070 SUPER)
+- **En iyi yaklasim:** Basit MLP + t�m ses tipleri
 
 ---
-**Donanım**: NVIDIA GeForce RTX 4070 SUPER (12.9 GB)
-**Python**: 3.12
-**Veri**: ~34,000 öksürük kaydı (COUGHVID)
+
+**Donanim:** NVIDIA GeForce RTX 4070 SUPER  
+**Python:** 3.12

@@ -1,396 +1,575 @@
 """
-COVID-19 Cough Classification - Fast Training with Cached Features
-Use this script AFTER running preprocess.py to extract features.
+COVID-19 Detection using Coswara Dataset
+Fast training using pre-extracted audio features.
+
+Usage:
+    python preprocess.py              # Extract features (run once)
+    python train.py --sounds cough-heavy --epochs 50
+    python train.py --sounds cough-heavy breathing-deep --model mlp
+    python train.py --compare_all     # Compare all models
 """
 
 import os
 import argparse
-import json
 import numpy as np
 from pathlib import Path
-from datetime import datetime
-from typing import List
+from typing import List, Tuple
+from tqdm import tqdm
 
 import torch
 import torch.nn as nn
 import torch.optim as optim
-from torch.utils.data import Dataset, DataLoader, WeightedRandomSampler
+from torch.utils.data import Dataset, DataLoader
 from sklearn.metrics import (
     accuracy_score, precision_score, recall_score, f1_score,
-    roc_auc_score
+    roc_auc_score, confusion_matrix
 )
 from sklearn.model_selection import train_test_split
-from tqdm import tqdm
-
-from models import get_model, count_parameters
+from sklearn.preprocessing import StandardScaler
 
 # Parameters
-BATCH_SIZE = 32
-LEARNING_RATE = 1e-4
-NUM_EPOCHS = 50
-PATIENCE = 10
-CACHE_DIR = Path("cached_features")
+CACHE_DIR = Path("cached_features/coswara")
+
+# Available sound types
+SOUND_TYPES = [
+    'cough-heavy', 'cough-shallow', 
+    'breathing-deep', 'breathing-shallow',
+    'vowel-a', 'vowel-e', 'vowel-o',
+    'counting-normal', 'counting-fast'
+]
 
 
-class CachedDataset(Dataset):
-    """Load pre-processed features from disk with per-sample normalization."""
+def load_cached_data(cache_dir: Path = CACHE_DIR, sound_types: List[str] = None) -> Tuple[np.ndarray, np.ndarray]:
+    """Load cached features for specified sound types."""
     
-    def __init__(self, files: List[Path], normalize: bool = True):
-        self.files = files
-        self.normalize = normalize
+    if sound_types is None:
+        sound_types = ['cough-heavy']
+    
+    # Load index
+    index_path = cache_dir / '_index.npz'
+    if not index_path.exists():
+        raise FileNotFoundError("Cache not found! Run: python preprocess_coswara.py")
+    
+    index = np.load(index_path, allow_pickle=True)
+    user_ids = index['user_ids']
+    labels = index['labels']
+    available_sounds = index['available_sounds']
+    
+    print(f"Loaded index: {len(user_ids)} users")
+    print(f"Requested sounds: {sound_types}")
+    
+    # Filter users who have all requested sound types
+    features_list = []
+    labels_list = []
+    
+    for i, user_id in enumerate(tqdm(user_ids, desc="Loading features")):
+        user_sounds = set(available_sounds[i])
+        
+        # Check if all requested sounds are available
+        if not all(s in user_sounds for s in sound_types):
+            continue
+        
+        # Load features
+        cache_file = cache_dir / f"{user_id}.npz"
+        data = np.load(cache_file)
+        
+        # Concatenate features from all sound types
+        user_features = []
+        for sound in sound_types:
+            user_features.append(data[sound])
+        
+        combined = np.concatenate(user_features)
+        features_list.append(combined)
+        labels_list.append(labels[i])
+    
+    X = np.array(features_list)
+    y = np.array(labels_list)
+    
+    print(f"\nLoaded {len(X)} samples")
+    print(f"  Feature size: {X.shape[1]} ({len(sound_types)} x 26)")
+    print(f"  Positive: {y.sum()}")
+    print(f"  Negative: {len(y) - y.sum()}")
+    
+    return X, y
+
+
+class MLP(nn.Module):
+    """Simple MLP for classification."""
+    
+    def __init__(self, input_size: int = 26):
+        super(MLP, self).__init__()
+        self.network = nn.Sequential(
+            nn.Linear(input_size, 512),
+            nn.ReLU(),
+            nn.Dropout(0.3),
+            nn.Linear(512, 256),
+            nn.ReLU(),
+            nn.Dropout(0.3),
+            nn.Linear(256, 128),
+            nn.ReLU(),
+            nn.Dropout(0.3),
+            nn.Linear(128, 64),
+            nn.ReLU(),
+            nn.Linear(64, 1)
+        )
+    
+    def forward(self, x):
+        return self.network(x).squeeze(-1)
+
+
+class WiderMLP(nn.Module):
+    """Wider MLP with more neurons."""
+    
+    def __init__(self, input_size: int = 26):
+        super(WiderMLP, self).__init__()
+        self.network = nn.Sequential(
+            nn.Linear(input_size, 1024),
+            nn.BatchNorm1d(1024),
+            nn.ReLU(),
+            nn.Dropout(0.4),
+            nn.Linear(1024, 512),
+            nn.BatchNorm1d(512),
+            nn.ReLU(),
+            nn.Dropout(0.4),
+            nn.Linear(512, 256),
+            nn.BatchNorm1d(256),
+            nn.ReLU(),
+            nn.Dropout(0.3),
+            nn.Linear(256, 128),
+            nn.ReLU(),
+            nn.Linear(128, 1)
+        )
+    
+    def forward(self, x):
+        return self.network(x).squeeze(-1)
+
+
+class CNN1D(nn.Module):
+    """1D CNN treating each sound type's features as a channel."""
+    
+    def __init__(self, input_size: int = 26, num_sounds: int = 1):
+        super(CNN1D, self).__init__()
+        self.num_sounds = num_sounds
+        self.features_per_sound = input_size // num_sounds
+        
+        self.conv = nn.Sequential(
+            nn.Conv1d(num_sounds, 64, kernel_size=3, padding=1),
+            nn.BatchNorm1d(64),
+            nn.ReLU(),
+            nn.Conv1d(64, 128, kernel_size=3, padding=1),
+            nn.BatchNorm1d(128),
+            nn.ReLU(),
+            nn.AdaptiveAvgPool1d(8)
+        )
+        
+        self.fc = nn.Sequential(
+            nn.Linear(128 * 8, 256),
+            nn.ReLU(),
+            nn.Dropout(0.4),
+            nn.Linear(256, 64),
+            nn.ReLU(),
+            nn.Linear(64, 1)
+        )
+    
+    def forward(self, x):
+        # Reshape: (batch, features) -> (batch, num_sounds, features_per_sound)
+        batch_size = x.size(0)
+        x = x.view(batch_size, self.num_sounds, self.features_per_sound)
+        x = self.conv(x)
+        x = x.view(batch_size, -1)
+        return self.fc(x).squeeze(-1)
+
+
+class LSTM(nn.Module):
+    """LSTM treating each sound type as a time step."""
+    
+    def __init__(self, input_size: int = 26, num_sounds: int = 1):
+        super(LSTM, self).__init__()
+        self.num_sounds = num_sounds
+        self.features_per_sound = input_size // num_sounds
+        
+        self.lstm = nn.LSTM(
+            input_size=self.features_per_sound,
+            hidden_size=128,
+            num_layers=2,
+            batch_first=True,
+            dropout=0.3,
+            bidirectional=True
+        )
+        
+        self.fc = nn.Sequential(
+            nn.Linear(256, 128),  # 128*2 for bidirectional
+            nn.ReLU(),
+            nn.Dropout(0.3),
+            nn.Linear(128, 1)
+        )
+    
+    def forward(self, x):
+        batch_size = x.size(0)
+        # Reshape: (batch, features) -> (batch, num_sounds, features_per_sound)
+        x = x.view(batch_size, self.num_sounds, self.features_per_sound)
+        
+        # LSTM
+        out, (h_n, c_n) = self.lstm(x)
+        # Use last hidden state from both directions
+        h_forward = h_n[-2]
+        h_backward = h_n[-1]
+        hidden = torch.cat([h_forward, h_backward], dim=1)
+        
+        return self.fc(hidden).squeeze(-1)
+
+
+class TransformerModel(nn.Module):
+    """Transformer treating each sound type as a token."""
+    
+    def __init__(self, input_size: int = 26, num_sounds: int = 1):
+        super(TransformerModel, self).__init__()
+        self.num_sounds = num_sounds
+        self.features_per_sound = input_size // num_sounds
+        
+        self.embedding = nn.Linear(self.features_per_sound, 128)
+        
+        encoder_layer = nn.TransformerEncoderLayer(
+            d_model=128,
+            nhead=4,
+            dim_feedforward=256,
+            dropout=0.3,
+            batch_first=True
+        )
+        self.transformer = nn.TransformerEncoder(encoder_layer, num_layers=2)
+        
+        self.fc = nn.Sequential(
+            nn.Linear(128, 64),
+            nn.ReLU(),
+            nn.Dropout(0.3),
+            nn.Linear(64, 1)
+        )
+    
+    def forward(self, x):
+        batch_size = x.size(0)
+        # Reshape: (batch, features) -> (batch, num_sounds, features_per_sound)
+        x = x.view(batch_size, self.num_sounds, self.features_per_sound)
+        
+        # Embed and transform
+        x = self.embedding(x)
+        x = self.transformer(x)
+        
+        # Global average pooling
+        x = x.mean(dim=1)
+        
+        return self.fc(x).squeeze(-1)
+
+
+class CRNN(nn.Module):
+    """CRNN: CNN + RNN hybrid model.
+    First extracts local features with CNN, then captures temporal dependencies with LSTM.
+    """
+    
+    def __init__(self, input_size: int = 26, num_sounds: int = 1):
+        super(CRNN, self).__init__()
+        self.num_sounds = num_sounds
+        self.features_per_sound = input_size // num_sounds
+        
+        # CNN layers for local feature extraction
+        self.conv = nn.Sequential(
+            nn.Conv1d(num_sounds, 64, kernel_size=3, padding=1),
+            nn.BatchNorm1d(64),
+            nn.ReLU(),
+            nn.Conv1d(64, 128, kernel_size=3, padding=1),
+            nn.BatchNorm1d(128),
+            nn.ReLU(),
+        )
+        
+        # LSTM for temporal modeling
+        self.lstm = nn.LSTM(
+            input_size=128,
+            hidden_size=64,
+            num_layers=2,
+            batch_first=True,
+            dropout=0.3,
+            bidirectional=True
+        )
+        
+        # Attention layer
+        self.attention = nn.Sequential(
+            nn.Linear(128, 64),  # 64*2 for bidirectional
+            nn.Tanh(),
+            nn.Linear(64, 1)
+        )
+        
+        # Classifier
+        self.fc = nn.Sequential(
+            nn.Linear(128, 64),
+            nn.ReLU(),
+            nn.Dropout(0.3),
+            nn.Linear(64, 1)
+        )
+    
+    def forward(self, x):
+        batch_size = x.size(0)
+        
+        # Reshape: (batch, features) -> (batch, num_sounds, features_per_sound)
+        x = x.view(batch_size, self.num_sounds, self.features_per_sound)
+        
+        # CNN: (batch, num_sounds, features) -> (batch, 128, features)
+        x = self.conv(x)
+        
+        # Transpose for LSTM: (batch, 128, features) -> (batch, features, 128)
+        x = x.permute(0, 2, 1)
+        
+        # LSTM: (batch, seq_len, 128)
+        lstm_out, _ = self.lstm(x)
+        
+        # Attention mechanism
+        attention_weights = torch.softmax(self.attention(lstm_out), dim=1)
+        context = torch.sum(attention_weights * lstm_out, dim=1)
+        
+        return self.fc(context).squeeze(-1)
+
+
+def get_model(model_name: str, input_size: int, num_sounds: int):
+    """Factory function to create models."""
+    models = {
+        'mlp': MLP(input_size),
+        'wider_mlp': WiderMLP(input_size),
+        'cnn1d': CNN1D(input_size, num_sounds),
+        'lstm': LSTM(input_size, num_sounds),
+        'transformer': TransformerModel(input_size, num_sounds),
+        'crnn': CRNN(input_size, num_sounds)
+    }
+    
+    if model_name not in models:
+        raise ValueError(f"Unknown model: {model_name}. Available: {list(models.keys())}")
+    
+    return models[model_name]
+
+
+class FeaturesDataset(Dataset):
+    """Dataset for cached features."""
+    
+    def __init__(self, features: np.ndarray, labels: np.ndarray):
+        self.features = torch.FloatTensor(features)
+        self.labels = torch.FloatTensor(labels)
     
     def __len__(self):
-        return len(self.files)
+        return len(self.labels)
     
     def __getitem__(self, idx):
-        data = np.load(self.files[idx])
-        features = data['features'].astype(np.float32)
-        
-        # Per-sample normalization (zero mean, unit variance)
-        # This is more appropriate for spectrograms than global StandardScaler
-        if self.normalize:
-            mean = features.mean()
-            std = features.std()
-            if std > 1e-6:
-                features = (features - mean) / std
-        
-        features = torch.FloatTensor(features)
-        label = torch.FloatTensor([float(data['label'])])
-        return features, label
+        return self.features[idx], self.labels[idx]
 
 
-def load_cached_data(feature_type: str = 'mel', test_size: float = 0.15, val_size: float = 0.15, balance_ratio: float = 3.0):
-    """Load cached features and split into train/val/test with balanced undersampling.
+def train_model(X: np.ndarray, y: np.ndarray, model_name: str = 'mlp', num_sounds: int = 1, 
+                epochs: int = 50, batch_size: int = 32, lr: float = 1e-3):
+    """Train the model with the given features."""
     
-    Args:
-        feature_type: Type of features to load
-        test_size: Fraction of data for test set
-        val_size: Fraction of data for validation set
-        balance_ratio: Max ratio of negative to positive samples (e.g., 3.0 means 3:1)
-    """
-    cache_dir = CACHE_DIR / feature_type
+    device = 'cuda' if torch.cuda.is_available() else 'cpu'
+    print(f"\nUsing device: {device}")
+    print(f"Model: {model_name.upper()}")
     
-    if not cache_dir.exists():
-        raise FileNotFoundError(f"Cache directory not found: {cache_dir}\nRun: python preprocess.py --feature {feature_type}")
+    # Split data
+    X_train, X_temp, y_train, y_temp = train_test_split(X, y, test_size=0.3, stratify=y, random_state=42)
+    X_val, X_test, y_val, y_test = train_test_split(X_temp, y_temp, test_size=0.5, stratify=y_temp, random_state=42)
     
-    # Get all feature files (exclude internal cache files starting with _)
-    all_files = [f for f in cache_dir.glob("*.npz") if not f.name.startswith('_')]
-    print(f"Found {len(all_files)} cached feature files")
+    print(f"\nData split:")
+    print(f"  Train: {len(X_train)} (pos: {int(y_train.sum())})")
+    print(f"  Val:   {len(X_val)} (pos: {int(y_val.sum())})")
+    print(f"  Test:  {len(X_test)} (pos: {int(y_test.sum())})")
     
-    if len(all_files) == 0:
-        raise ValueError("No cached files found. Run preprocess.py first.")
+    # Scale features
+    scaler = StandardScaler()
+    X_train = scaler.fit_transform(X_train)
+    X_val = scaler.transform(X_val)
+    X_test = scaler.transform(X_test)
     
-    # Try to load cached labels index (MUCH faster than reading each file)
-    labels_cache = cache_dir / "_labels_index.npz"
-    if labels_cache.exists():
-        print("Loading labels from cache index (fast)...")
-        cached = np.load(labels_cache, allow_pickle=True)
-        cached_files = {str(f): l for f, l in zip(cached['files'], cached['labels'])}
-        labels = [cached_files.get(str(f), None) for f in all_files]
+    # Create datasets
+    train_dataset = FeaturesDataset(X_train, y_train)
+    val_dataset = FeaturesDataset(X_val, y_val)
+    test_dataset = FeaturesDataset(X_test, y_test)
+    
+    train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True)
+    val_loader = DataLoader(val_dataset, batch_size=batch_size, shuffle=False)
+    test_loader = DataLoader(test_dataset, batch_size=batch_size, shuffle=False)
+    
+    # Model
+    model = get_model(model_name, input_size=X.shape[1], num_sounds=num_sounds).to(device)
+    print(f"Model parameters: {sum(p.numel() for p in model.parameters()):,}")
+    
+    criterion = nn.BCEWithLogitsLoss()
+    optimizer = optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
+    scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode='max', factor=0.5, patience=5)
+    
+    # Training
+    print(f"\n{'='*50}")
+    print(f"Starting training ({epochs} epochs) - AdamW + GradClip")
+    print(f"{'='*50}")
+    
+    best_val_auc = 0
+    patience = 10
+    patience_counter = 0
+    best_model_state = None
+    
+    for epoch in range(epochs):
+        # Train
+        model.train()
+        train_loss = 0
         
-        # Check if all files have cached labels
-        if None in labels:
-            print("Cache outdated, rebuilding...")
-            labels = None
-        else:
-            print(f"Loaded {len(labels)} labels from cache")
-    else:
-        labels = None
-    
-    # If no cache, load labels from each file (slow, but creates cache for next time)
-    if labels is None:
-        labels = []
-        for f in tqdm(all_files, desc="Loading labels (first run only)"):
-            data = np.load(f)
-            labels.append(int(data['label']))
-        
-        # Save labels cache for next time
-        np.savez(labels_cache, files=np.array([str(f) for f in all_files]), labels=np.array(labels))
-        print(f"Labels cache saved to {labels_cache}")
-    
-    # === BALANCED UNDERSAMPLING ===
-    # Separate positive and negative samples
-    pos_files = [f for f, l in zip(all_files, labels) if l == 1]
-    neg_files = [f for f, l in zip(all_files, labels) if l == 0]
-    
-    n_pos_total = len(pos_files)
-    n_neg_total = len(neg_files)
-    print(f"\nOriginal distribution: {n_neg_total} negative, {n_pos_total} positive")
-    
-    # Undersample negatives to achieve balance_ratio
-    max_neg = int(n_pos_total * balance_ratio)
-    if n_neg_total > max_neg:
-        np.random.seed(42)
-        neg_indices = np.random.choice(n_neg_total, max_neg, replace=False)
-        neg_files = [neg_files[i] for i in neg_indices]
-        print(f"Undersampled negatives: {n_neg_total} → {len(neg_files)} (ratio {balance_ratio}:1)")
-    
-    # Combine and create labels
-    balanced_files = pos_files + neg_files
-    balanced_labels = [1] * len(pos_files) + [0] * len(neg_files)
-    
-    # Shuffle
-    combined = list(zip(balanced_files, balanced_labels))
-    np.random.seed(42)
-    np.random.shuffle(combined)
-    balanced_files, balanced_labels = zip(*combined)
-    balanced_files = list(balanced_files)
-    balanced_labels = list(balanced_labels)
-    
-    print(f"Balanced dataset: {len(balanced_files)} samples ({sum(balanced_labels)} pos, {len(balanced_labels) - sum(balanced_labels)} neg)")
-    
-    # Split
-    train_val_files, test_files, train_val_labels, test_labels = train_test_split(
-        balanced_files, balanced_labels, test_size=test_size, stratify=balanced_labels, random_state=42
-    )
-    
-    val_frac = val_size / (1 - test_size)
-    train_files, val_files, train_labels, val_labels = train_test_split(
-        train_val_files, train_val_labels, test_size=val_frac, stratify=train_val_labels, random_state=42
-    )
-    
-    # Calculate class weight (should be closer to 1 now)
-    n_pos = sum(train_labels)
-    n_neg = len(train_labels) - n_pos
-    pos_weight = n_neg / n_pos if n_pos > 0 else 1.0
-    
-    print(f"\nDataset split:")
-    print(f"  Train: {len(train_files)} samples")
-    print(f"  Val:   {len(val_files)} samples")
-    print(f"  Test:  {len(test_files)} samples")
-    print(f"\nClass distribution (train):")
-    print(f"  Negative: {n_neg} ({100*n_neg/len(train_labels):.1f}%)")
-    print(f"  Positive: {n_pos} ({100*n_pos/len(train_labels):.1f}%)")
-    print(f"  Positive class weight: {pos_weight:.2f}")
-    
-    return train_files, val_files, test_files, train_labels, pos_weight
-
-
-class Trainer:
-    """Simplified trainer for cached data."""
-    
-    def __init__(self, model, device='cuda', lr=LEARNING_RATE, pos_weight=1.0):
-        self.model = model.to(device)
-        self.device = device
-        # Use BCEWithLogitsLoss - pos_weight=1.0 since data is already balanced
-        self.criterion = nn.BCEWithLogitsLoss(pos_weight=torch.tensor([pos_weight]).to(device))
-        self.pos_weight = pos_weight
-        # Use AdamW with moderate weight decay
-        self.optimizer = optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
-        self.scheduler = optim.lr_scheduler.ReduceLROnPlateau(
-            self.optimizer, mode='min', factor=0.5, patience=5
-        )
-        self.history = {'train_loss': [], 'val_loss': [], 'val_acc': [], 'val_f1': [], 'val_auc': []}
-    
-    def _compute_loss(self, logits, targets):
-        """Compute BCE with logits loss."""
-        return self.criterion(logits, targets)
-    
-    def train_epoch(self, loader):
-        self.model.train()
-        total_loss = 0
-        all_preds, all_labels = [], []
-        
-        for features, labels in tqdm(loader, desc='Training', leave=False):
-            features = features.to(self.device)
-            labels = labels.to(self.device).squeeze()
+        for features, labels in train_loader:
+            features = features.to(device)
+            labels = labels.to(device)
             
-            self.optimizer.zero_grad()
-            logits = self.model(features)
-            loss = self._compute_loss(logits, labels)
+            optimizer.zero_grad()
+            outputs = model(features)
+            loss = criterion(outputs, labels)
             loss.backward()
-            torch.nn.utils.clip_grad_norm_(self.model.parameters(), 1.0)
-            self.optimizer.step()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+            optimizer.step()
             
-            total_loss += loss.item()
-            # Apply sigmoid to logits for prediction
-            probs = torch.sigmoid(logits)
-            all_preds.extend((probs > 0.5).float().cpu().numpy())
-            all_labels.extend(labels.cpu().numpy())
+            train_loss += loss.item()
         
-        return total_loss / len(loader), accuracy_score(all_labels, all_preds)
-    
-    def evaluate(self, loader):
-        self.model.eval()
-        total_loss = 0
-        all_preds, all_probs, all_labels = [], [], []
+        train_loss /= len(train_loader)
+        
+        # Validate
+        model.eval()
+        val_probs, val_labels_list = [], []
         
         with torch.no_grad():
-            for features, labels in loader:
-                features = features.to(self.device)
-                labels = labels.to(self.device).squeeze()
-                
-                logits = self.model(features)
-                loss = self._compute_loss(logits, labels)
-                
-                total_loss += loss.item()
-                # Apply sigmoid to logits for prediction
-                probs = torch.sigmoid(logits)
-                all_probs.extend(probs.cpu().numpy())
-                all_preds.extend((probs > 0.5).float().cpu().numpy())
-                all_labels.extend(labels.cpu().numpy())
+            for features, labels in val_loader:
+                features = features.to(device)
+                outputs = model(features)
+                probs = torch.sigmoid(outputs)
+                val_probs.extend(probs.cpu().numpy())
+                val_labels_list.extend(labels.numpy())
         
-        metrics = {
-            'loss': total_loss / len(loader),
-            'accuracy': accuracy_score(all_labels, all_preds),
-            'precision': precision_score(all_labels, all_preds, zero_division=0),
-            'recall': recall_score(all_labels, all_preds, zero_division=0),
-            'f1': f1_score(all_labels, all_preds, zero_division=0),
-            'auc': roc_auc_score(all_labels, all_probs) if len(set(all_labels)) > 1 else 0.0
-        }
-        return metrics
+        val_preds = [1 if p > 0.5 else 0 for p in val_probs]
+        val_acc = accuracy_score(val_labels_list, val_preds)
+        val_f1 = f1_score(val_labels_list, val_preds, zero_division=0)
+        val_auc = roc_auc_score(val_labels_list, val_probs) if len(set(val_labels_list)) > 1 else 0.0
+        
+        scheduler.step(val_auc)
+        
+        print(f"Epoch {epoch+1:2d}/{epochs} | Loss: {train_loss:.4f} | Val Acc: {val_acc:.4f} | Val F1: {val_f1:.4f} | Val AUC: {val_auc:.4f}", end="")
+        
+        # Early stopping based on AUC
+        if val_auc > best_val_auc:
+            best_val_auc = val_auc
+            patience_counter = 0
+            best_model_state = model.state_dict().copy()
+            print(" [BEST]")
+        else:
+            patience_counter += 1
+            print()
+            if patience_counter >= patience:
+                print(f"\nEarly stopping at epoch {epoch+1}")
+                break
     
-    def train(self, train_loader, val_loader, epochs=NUM_EPOCHS, patience=PATIENCE, save_dir='checkpoints'):
-        os.makedirs(save_dir, exist_ok=True)
-        best_loss = float('inf')
-        patience_counter = 0
-        
-        print(f"\n{'='*50}")
-        print(f"Starting training ({epochs} epochs)")
-        print(f"{'='*50}")
-        
-        for epoch in range(epochs):
-            train_loss, train_acc = self.train_epoch(train_loader)
-            val_metrics = self.evaluate(val_loader)
-            self.scheduler.step(val_metrics['loss'])
-            
-            # Log
-            self.history['train_loss'].append(train_loss)
-            self.history['val_loss'].append(val_metrics['loss'])
-            self.history['val_acc'].append(val_metrics['accuracy'])
-            self.history['val_f1'].append(val_metrics['f1'])
-            self.history['val_auc'].append(val_metrics['auc'])
-            
-            print(f"\nEpoch {epoch+1}/{epochs}")
-            print(f"  Train Loss: {train_loss:.4f} | Train Acc: {train_acc:.4f}")
-            print(f"  Val Loss: {val_metrics['loss']:.4f} | Val Acc: {val_metrics['accuracy']:.4f}")
-            print(f"  Val F1: {val_metrics['f1']:.4f} | Val AUC: {val_metrics['auc']:.4f}")
-            
-            # Early stopping
-            if val_metrics['loss'] < best_loss:
-                best_loss = val_metrics['loss']
-                patience_counter = 0
-                torch.save({
-                    'epoch': epoch,
-                    'model_state_dict': self.model.state_dict(),
-                    'val_metrics': val_metrics
-                }, os.path.join(save_dir, 'best_model.pt'))
-                print("  [Best model saved]")
-            else:
-                patience_counter += 1
-                if patience_counter >= patience:
-                    print(f"\nEarly stopping at epoch {epoch+1}")
-                    break
-        
-        return self.history
+    # Load best model
+    if best_model_state:
+        model.load_state_dict(best_model_state)
+    
+    # Final test
+    print(f"\n{'='*50}")
+    print("Final Test Evaluation")
+    print(f"{'='*50}")
+    
+    model.eval()
+    test_probs, test_labels_list = [], []
+    
+    with torch.no_grad():
+        for features, labels in test_loader:
+            features = features.to(device)
+            outputs = model(features)
+            probs = torch.sigmoid(outputs)
+            test_probs.extend(probs.cpu().numpy())
+            test_labels_list.extend(labels.numpy())
+    
+    test_preds = [1 if p > 0.5 else 0 for p in test_probs]
+    
+    # Calculate metrics
+    test_acc = accuracy_score(test_labels_list, test_preds)
+    test_prec = precision_score(test_labels_list, test_preds, zero_division=0)
+    test_rec = recall_score(test_labels_list, test_preds, zero_division=0)
+    test_f1 = f1_score(test_labels_list, test_preds, zero_division=0)
+    test_auc = roc_auc_score(test_labels_list, test_probs)
+    
+    print(f"\nTest Results:")
+    print(f"  Accuracy:  {test_acc:.4f}")
+    print(f"  Precision: {test_prec:.4f}")
+    print(f"  Recall:    {test_rec:.4f}")
+    print(f"  F1 Score:  {test_f1:.4f}")
+    print(f"  ROC-AUC:   {test_auc:.4f}")
+    
+    # Confusion matrix
+    cm = confusion_matrix(test_labels_list, test_preds)
+    print(f"\nConfusion Matrix:")
+    print(f"  TN: {cm[0,0]:4d} | FP: {cm[0,1]:4d}")
+    print(f"  FN: {cm[1,0]:4d} | TP: {cm[1,1]:4d}")
+    
+    # Save model
+    os.makedirs('checkpoints', exist_ok=True)
+    torch.save({
+        'model_state_dict': model.state_dict(),
+        'scaler_mean': scaler.mean_,
+        'scaler_scale': scaler.scale_,
+        'input_size': X.shape[1]
+    }, 'checkpoints/coswara_best.pt')
+    print("\nModel saved to checkpoints/coswara_best.pt")
+    
+    # Return results for comparison
+    return {
+        'accuracy': test_acc,
+        'precision': test_prec,
+        'recall': test_rec,
+        'f1': test_f1,
+        'auc': test_auc
+    }
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Fast Training with Cached Features')
-    parser.add_argument('--model', type=str, default='cnn2d', 
-                        choices=['cnn2d', 'crnn', 'resnet50'],
-                        help='Model architecture (resnet50 uses transfer learning)')
-    parser.add_argument('--feature', type=str, default='mel', 
-                        choices=['mel', 'mfcc', 'scalogram', 'combined'],
-                        help='Feature type to use')
-    parser.add_argument('--epochs', type=int, default=30)
+    parser = argparse.ArgumentParser(description='Train on Coswara cached features')
+    parser.add_argument('--sounds', type=str, nargs='+', default=['cough-heavy'],
+                        choices=SOUND_TYPES, help='Sound types to use')
+    parser.add_argument('--model', type=str, default='mlp',
+                        choices=['mlp', 'wider_mlp', 'cnn1d', 'lstm', 'transformer', 'crnn'],
+                        help='Model architecture to use')
+    parser.add_argument('--epochs', type=int, default=50)
     parser.add_argument('--batch_size', type=int, default=32)
-    parser.add_argument('--lr', type=float, default=1e-4)
+    parser.add_argument('--lr', type=float, default=1e-3)
+    parser.add_argument('--compare_all', action='store_true', help='Compare all models')
     
     args = parser.parse_args()
     
-    # Device
-    device = 'cuda' if torch.cuda.is_available() else 'cpu'
-    print(f"Using device: {device}")
-    if device == 'cuda':
-        print(f"GPU: {torch.cuda.get_device_name(0)}")
+    print(f"Sound types: {args.sounds}")
     
     # Load cached data
-    print("\nLoading cached features...")
-    train_files, val_files, test_files, train_labels, pos_weight = load_cached_data(args.feature)
+    X, y = load_cached_data(CACHE_DIR, args.sounds)
+    num_sounds = len(args.sounds)
     
-    # Create datasets with per-sample normalization
-    train_dataset = CachedDataset(train_files, normalize=True)
-    val_dataset = CachedDataset(val_files, normalize=True)
-    test_dataset = CachedDataset(test_files, normalize=True)
-    print("  Using per-sample normalization (zero mean, unit variance)")
-    
-    # With balanced undersampling, we don't need WeightedRandomSampler as aggressively
-    # But we can still use it for extra balance
-    train_labels_tensor = torch.tensor(train_labels, dtype=torch.float32)
-    class_counts = torch.tensor([len(train_labels) - sum(train_labels), sum(train_labels)])
-    class_weights = 1.0 / class_counts
-    sample_weights = class_weights[train_labels_tensor.long()]
-    sampler = WeightedRandomSampler(
-        weights=sample_weights,
-        num_samples=len(sample_weights),
-        replacement=True
-    )
-    print(f"  Using WeightedRandomSampler for balanced training")
-    
-    # DataLoaders with persistent workers for speed
-    # persistent_workers=True keeps workers alive between epochs (no respawn overhead)
-    num_workers = 4
-    use_persistent = num_workers > 0
-    pin_memory = device == 'cuda'
-    
-    train_loader = DataLoader(
-        train_dataset, batch_size=args.batch_size, sampler=sampler,
-        num_workers=num_workers, pin_memory=pin_memory,
-        persistent_workers=use_persistent, prefetch_factor=2 if num_workers > 0 else None
-    )
-    val_loader = DataLoader(
-        val_dataset, batch_size=args.batch_size, shuffle=False,
-        num_workers=num_workers, pin_memory=pin_memory,
-        persistent_workers=use_persistent, prefetch_factor=2 if num_workers > 0 else None
-    )
-    test_loader = DataLoader(
-        test_dataset, batch_size=args.batch_size, shuffle=False,
-        num_workers=num_workers, pin_memory=pin_memory,
-        persistent_workers=use_persistent, prefetch_factor=2 if num_workers > 0 else None
-    )
-    print(f"  DataLoader: {num_workers} workers, persistent={use_persistent}")
-    
-    # Model
-    print(f"\nInitializing {args.model.upper()} model...")
-    model = get_model(args.model, device=device)
-    print(f"Parameters: {count_parameters(model):,}")
-    
-    # Train - pos_weight=1.0 since data is already balanced via undersampling
-    trainer = Trainer(model, device, args.lr, pos_weight=1.0)
-    save_dir = f"checkpoints/{args.model}_{args.feature}_cached"
-    history = trainer.train(train_loader, val_loader, args.epochs, save_dir=save_dir)
-    
-    # Final test
-    print("\n" + "="*50)
-    print("Final Test Evaluation")
-    print("="*50)
-    
-    checkpoint = torch.load(os.path.join(save_dir, 'best_model.pt'), weights_only=True)
-    model.load_state_dict(checkpoint['model_state_dict'])
-    test_metrics = trainer.evaluate(test_loader)
-    
-    print(f"\nTest Results:")
-    print(f"  Accuracy:  {test_metrics['accuracy']:.4f}")
-    print(f"  Precision: {test_metrics['precision']:.4f}")
-    print(f"  Recall:    {test_metrics['recall']:.4f}")
-    print(f"  F1 Score:  {test_metrics['f1']:.4f}")
-    print(f"  ROC-AUC:   {test_metrics['auc']:.4f}")
-    
-    # Save results
-    results_dir = f"results/{args.model}_{args.feature}_cached"
-    os.makedirs(results_dir, exist_ok=True)
-    
-    with open(os.path.join(results_dir, 'results.json'), 'w') as f:
-        json.dump({
-            'model': args.model,
-            'feature': args.feature,
-            'test_metrics': test_metrics,
-            'timestamp': datetime.now().isoformat()
-        }, f, indent=2)
-    
-    print(f"\nResults saved to {results_dir}/")
-    print("Training complete!")
+    if args.compare_all:
+        # Compare all models
+        models = ['mlp', 'wider_mlp', 'cnn1d', 'lstm', 'transformer', 'crnn']
+        results = []
+        
+        for model_name in models:
+            print(f"\n{'='*60}")
+            print(f"Training: {model_name.upper()}")
+            print(f"{'='*60}")
+            
+            result = train_model(X, y, model_name=model_name, num_sounds=num_sounds,
+                                epochs=args.epochs, batch_size=args.batch_size, lr=args.lr)
+            results.append((model_name, result))
+        
+        # Summary
+        print(f"\n{'='*60}")
+        print("MODEL COMPARISON SUMMARY")
+        print(f"{'='*60}")
+        print(f"{'Model':<15} {'AUC':>8} {'F1':>8} {'Accuracy':>10}")
+        print("-" * 45)
+        for name, res in results:
+            print(f"{name:<15} {res['auc']:>8.4f} {res['f1']:>8.4f} {res['accuracy']:>10.4f}")
+    else:
+        # Train single model
+        train_model(X, y, model_name=args.model, num_sounds=num_sounds,
+                   epochs=args.epochs, batch_size=args.batch_size, lr=args.lr)
 
 
 if __name__ == "__main__":
