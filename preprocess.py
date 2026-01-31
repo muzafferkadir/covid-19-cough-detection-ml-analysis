@@ -9,7 +9,6 @@ import pandas as pd
 from pathlib import Path
 from tqdm import tqdm
 import argparse
-from concurrent.futures import ProcessPoolExecutor, as_completed
 import warnings
 
 warnings.filterwarnings('ignore')
@@ -64,7 +63,7 @@ def process_single_file(args):
 def preprocess_dataset(
     feature_type: str = 'mel',
     limit: int = None,
-    num_workers: int = 4,
+    num_workers: int = None,  # Auto-detect CPU count
     enhance: bool = True  # Audio enhancement enabled by default
 ):
     """
@@ -73,9 +72,15 @@ def preprocess_dataset(
     Args:
         feature_type: Type of features ('mel', 'mfcc', 'scalogram', 'combined')
         limit: Optional limit on samples
-        num_workers: Number of parallel workers
+        num_workers: Number of parallel workers (default: CPU count - 1)
         enhance: Whether to apply audio enhancement (silence removal, noise reduction)
     """
+    from multiprocessing import cpu_count
+    
+    # Auto-detect workers if not specified
+    if num_workers is None:
+        num_workers = max(1, cpu_count() - 1)
+    
     # Create cache directory
     cache_dir = CACHE_DIR / feature_type
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -111,16 +116,35 @@ def preprocess_dataset(
     fail_count = 0
     cached_count = 0
     
-    # Use single process to avoid multiprocessing issues with librosa
-    for args in tqdm(args_list, desc="Processing"):
-        idx, success, msg = process_single_file(args)
-        if success:
-            if msg == "cached":
-                cached_count += 1
+    # Use multiprocessing for faster extraction
+    if num_workers > 1:
+        from multiprocessing import Pool
+        with Pool(num_workers) as pool:
+            results = list(tqdm(
+                pool.imap(process_single_file, args_list),
+                total=len(args_list),
+                desc="Processing"
+            ))
+        
+        for idx, success, msg in results:
+            if success:
+                if msg == "cached":
+                    cached_count += 1
+                else:
+                    success_count += 1
             else:
-                success_count += 1
-        else:
-            fail_count += 1
+                fail_count += 1
+    else:
+        # Single process fallback
+        for args in tqdm(args_list, desc="Processing"):
+            idx, success, msg = process_single_file(args)
+            if success:
+                if msg == "cached":
+                    cached_count += 1
+                else:
+                    success_count += 1
+            else:
+                fail_count += 1
     
     print("\n" + "="*60)
     print("  PRE-PROCESSING COMPLETE")

@@ -59,13 +59,13 @@ python preprocess.py --feature mel --no-enhance
 
 ```powershell
 # CNN2D modelini Mel özellikleri ile eğit
-python train_fast.py --model cnn2d --feature mel --epochs 30
+python train.py --model cnn2d --feature mel --epochs 30
 
 # ResNet-50 (Transfer Learning) ile eğit
-python train_fast.py --model resnet50 --feature mel --epochs 30
+python train.py --model resnet50 --feature mel --epochs 30
 
 # CRNN (CNN + BiLSTM) modelini Scalogram ile eğit
-python train_fast.py --model crnn --feature scalogram --epochs 30
+python train.py --model crnn --feature scalogram --epochs 30
 ```
 
 ## 🧠 Modeller
@@ -91,7 +91,7 @@ python train_fast.py --model crnn --feature scalogram --epochs 30
 ```
 anomali/
 ├── preprocess.py          # Özellik çıkarma + Audio Enhancement
-├── train_fast.py          # Hızlı eğitim (cached data)
+├── train.py               # Model eğitimi (FocalLoss + cached data)
 ├── models.py              # CNN1D, CNN2D, CRNN, ResNet-50
 ├── feature_extraction.py  # Mel, MFCC, Scalogram, Audio Enhancement
 ├── data_loader.py         # COUGHVID veri yükleyici

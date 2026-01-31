@@ -58,8 +58,8 @@ class CNN1D(nn.Module):
             nn.Linear(512, 256),
             nn.ReLU(),
             nn.Dropout(dropout),
-            nn.Linear(256, num_classes),
-            nn.Sigmoid()
+            nn.Linear(256, num_classes)
+            # No sigmoid - using BCEWithLogitsLoss for better numerical stability
         )
     
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -126,8 +126,8 @@ class CNN2D(nn.Module):
             nn.Linear(256, 64),
             nn.ReLU(),
             nn.Dropout(dropout),
-            nn.Linear(64, num_classes),
-            nn.Sigmoid()
+            nn.Linear(64, num_classes)
+            # No sigmoid - using BCEWithLogitsLoss for better numerical stability
         )
     
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -212,8 +212,8 @@ class CRNN(nn.Module):
             nn.Linear(lstm_output_size, 64),
             nn.ReLU(),
             nn.Dropout(dropout),
-            nn.Linear(64, num_classes),
-            nn.Sigmoid()
+            nn.Linear(64, num_classes)
+            # No sigmoid - using BCEWithLogitsLoss for better numerical stability
         )
         
         self._init_lstm_size = False
@@ -323,8 +323,8 @@ class ResNet50COVID(nn.Module):
             nn.Linear(in_features, 256),
             nn.ReLU(),
             nn.Dropout(dropout),
-            nn.Linear(256, num_classes),
-            nn.Sigmoid()
+            nn.Linear(256, num_classes)
+            # No sigmoid - using BCEWithLogitsLoss for better numerical stability
         )
     
     def forward(self, x: torch.Tensor) -> torch.Tensor:

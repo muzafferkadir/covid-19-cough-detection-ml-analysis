@@ -46,10 +46,11 @@ def evaluate_model(
     with torch.no_grad():
         for features, labels in dataloader:
             features = features.to(device)
-            outputs = model(features)
+            logits = model(features)
             
-            probs = outputs.cpu().numpy()
-            preds = (outputs > 0.5).float().cpu().numpy()
+            # Apply sigmoid to get probabilities (model outputs raw logits)
+            probs = torch.sigmoid(logits).cpu().numpy()
+            preds = (probs > 0.5).astype(float)
             
             all_probs.extend(probs)
             all_preds.extend(preds)
