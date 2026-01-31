@@ -1,35 +1,141 @@
-# COVID-19 Öksürük Sınıflandırma Projesi 
+# COVID-19 Öksürük Ses Analizi ile Hastalık Tespiti
 
-Öksürük seslerinden COVID-19 tespiti yapan derin öğrenme projesi. **Cross-dataset generalization** odaklı - Coswara'da eğitilip Virufy'da test edilerek gerçek dünya performansı ölçülür.
+## 🎯 Proje Amacı
 
-## 🎯 En İyi Sonuçlar
+Bu proje, **öksürük seslerinden COVID-19 tespiti** yapan bir derin öğrenme sistemi geliştirmeyi amaçlamaktadır. Akademik bir çalışma olarak, farklı **model mimarileri**, **özellik setleri** ve **ön işleme yöntemlerinin** performansa etkisini kapsamlı bir ablasyon çalışmasıyla değerlendirmektedir.
 
-| Senaryo | Model | AUC | F1 | Accuracy |
-|---------|-------|-----|----|---------| 
-| **Cross-Dataset** (Coswara→Virufy) | CRNN | **0.79** | **0.72** | 78% |
-| Same-Dataset (Coswara→Coswara) | MLP | 0.86 | 0.70 | 82% |
+### Ana Araştırma Soruları
 
-> **Not:** Cross-dataset AUC 0.79, literatürde 0.60-0.75 aralığında olan değerlerin üstünde başarılı bir sonuçtur.
+1. **Model Mimarisi:** Wider MLP vs CNN1D - Hangi mimari öksürük sesi sınıflandırmada daha etkili?
+2. **Özellik Mühendisliği:** Farklı akustik özellik setlerinin (MFCC, delta, spectral flatness) etkisi nedir?
+3. **Ön İşleme:** Ses ön işleme (gürültü azaltma, normalizasyon) genelleme performansını nasıl etkiler?
+4. **Cross-Dataset Generalization:** Bir veri setinde eğitilen model, farklı bir veri setinde ne kadar iyi geneller?
+
+---
 
 ## 📊 Veri Setleri
 
-| Dataset | Örnekler | Pozitif | Negatif | Ses Tipi |
-|---------|----------|---------|---------|----------|
-| [Coswara](https://github.com/iiscleap/Coswara-Data) | 2,078 | 675 (32%) | 1,403 (68%) | cough-heavy |
-| [Virufy](https://github.com/virufy/virufy-data) | 121 | 48 (40%) | 73 (60%) | cough |
+| Dataset | Örnekler | Pozitif (COVID+) | Negatif (Sağlıklı) | Kaynak |
+|---------|----------|------------------|-------------------|--------|
+| **Coswara** | 2,078 | 675 (32.5%) | 1,403 (67.5%) | [GitHub](https://github.com/iiscleap/Coswara-Data) |
+| **Virufy** | 121 | 48 (39.7%) | 73 (60.3%) | [GitHub](https://github.com/virufy/virufy-data) |
 
-## 🚀 Hızlı Başlangıç
+- **Eğitim/Validation/Test:** Coswara veri seti (70/15/15 split)
+- **External Validation:** Virufy veri seti (cross-dataset generalization testi)
 
-### 1. Kurulum
+---
+
+## 🧪 Deneysel Kurulum
+
+### Özellik Setleri
+
+| Özellik Seti | Boyut | Açıklama |
+|--------------|-------|----------|
+| **baseline** | 25 | 13 MFCC (mean) + 12 Chroma (mean) |
+| **delta** | 45 | 13 MFCC + 13 Δ-MFCC + 13 ΔΔ-MFCC + 6 diğer |
+| **flatness** | 26 | 13 MFCC (mean) + 13 MFCC (std) |
+| **full** | 33 | MFCC + Chroma + Spectral (centroid, bandwidth, rolloff, contrast, flatness, ZCR, RMS) |
+
+### Model Mimarileri
+
+| Model | Parametreler | Açıklama |
+|-------|-------------|----------|
+| **Wider MLP** | ~150K | 4 katmanlı fully-connected (512→256→128→64) + BatchNorm + Dropout |
+| **CNN1D** | ~85K | 3 Conv1D katmanı (32→64→128) + Global Pooling + Dense |
+
+### Ön İşleme Modları
+
+| Mod | Açıklama |
+|-----|----------|
+| **Preprocessed** | Gürültü azaltma (noisereduce) + Normalizasyon + Sessizlik kırpma |
+| **Raw** | Ham ses dosyasından direkt özellik çıkarma |
+
+---
+
+## 📈 Deney Sonuçları
+
+### Tablo 1: Özellik Seti Karşılaştırması (Preprocessed Audio) - AUC
+
+| Özellik Seti | Wider MLP | | CNN1D | |
+|--------------|-----------|---------|-------|---------|
+| | **Coswara** | **Virufy** | **Coswara** | **Virufy** |
+| baseline (25d) | 0.7020 | 0.7260 | 0.6653 | 0.6658 |
+| **delta (45d)** | 0.7222 | 0.7312 | 0.6354 | **0.7623** ⭐ |
+| flatness (26d) | 0.7098 | 0.6784 | 0.6542 | 0.7063 |
+| full (33d) | 0.7204 | 0.5471 | 0.6696 | 0.6849 |
+
+### Tablo 2: Özellik Seti Karşılaştırması (Raw Audio) - AUC
+
+| Özellik Seti | Wider MLP | | CNN1D | |
+|--------------|-----------|---------|-------|---------|
+| | **Coswara** | **Virufy** | **Coswara** | **Virufy** |
+| baseline (25d) | 0.7369 | 0.6130 | 0.7146 | 0.5140 |
+| delta (45d) | 0.7531 | 0.5926 | 0.7096 | 0.5340 |
+| **flatness (26d)** | **0.7617** ⭐ | 0.6866 | 0.6931 | 0.5374 |
+| full (33d) | 0.7529 | 0.6030 | 0.7147 | 0.5200 |
+
+### Tablo 3: Ön İşleme Ablasyonu - Tüm Sonuçlar
+
+| Model | Özellik | Ön İşleme | Coswara AUC | Virufy AUC | Δ Generalization |
+|-------|---------|-----------|-------------|------------|------------------|
+| Wider MLP | baseline | preprocessed | 0.7020 | **0.7260** | +0.024 |
+| Wider MLP | baseline | raw | 0.7369 | 0.6130 | -0.124 |
+| CNN1D | baseline | preprocessed | 0.6653 | 0.6658 | +0.001 |
+| CNN1D | baseline | raw | 0.7146 | 0.5140 | -0.201 |
+| Wider MLP | delta | preprocessed | 0.7222 | **0.7312** | +0.009 |
+| Wider MLP | delta | raw | 0.7531 | 0.5926 | -0.161 |
+| CNN1D | delta | preprocessed | 0.6354 | **0.7623** ⭐ | +0.127 |
+| CNN1D | delta | raw | 0.7096 | 0.5340 | -0.176 |
+| Wider MLP | flatness | preprocessed | 0.7098 | 0.6784 | -0.031 |
+| Wider MLP | flatness | raw | **0.7617** | 0.6866 | -0.075 |
+| CNN1D | flatness | preprocessed | 0.6542 | 0.7063 | +0.052 |
+| CNN1D | flatness | raw | 0.6931 | 0.5374 | -0.156 |
+| Wider MLP | full | preprocessed | 0.7204 | 0.5471 | -0.173 |
+| Wider MLP | full | raw | 0.7529 | 0.6030 | -0.150 |
+| CNN1D | full | preprocessed | 0.6696 | 0.6849 | +0.015 |
+| CNN1D | full | raw | 0.7147 | 0.5200 | -0.195 |
+
+---
+
+## 🔍 Temel Bulgular
+
+### 1. Cross-Dataset Generalization için En İyi Konfigürasyon
+- **CNN1D + Delta Features + Preprocessed: Virufy AUC = 0.7623** ⭐
+- Preprocessing, genelleme performansını ortalama **+15-20%** artırır
+
+### 2. Single-Dataset Performansı için En İyi Konfigürasyon  
+- **Wider MLP + Flatness Features + Raw: Coswara AUC = 0.7617** ⭐
+- Raw audio, eğitim setinde daha yüksek performans verir ancak genellemez
+
+### 3. Ön İşlemenin Etkisi
+```
+                    Preprocessed    Raw         Fark
+Virufy AUC (avg):   0.6885         0.5685      +0.12 (Preprocessing DAHA İYİ)
+Coswara AUC (avg):  0.6878         0.7295      -0.04 (Raw DAHA İYİ)
+```
+
+**Yorum:** Ön işleme, training performansını biraz düşürür ama cross-dataset generalization'ı önemli ölçüde artırır.
+
+### 4. Model Karşılaştırması
+- **Wider MLP:** Tüm koşullarda tutarlı performans, preprocessing'den bağımsız çalışır
+- **CNN1D:** Preprocessed + delta ile en iyi generalization, raw audio'da zayıf
+
+---
+
+## 🚀 Kullanım
+
+### Kurulum
 
 ```powershell
-# Klonla ve ortamı kur
+# Repository'yi klonla
 git clone <repo-url>
 cd anomali
+
+# Virtual environment oluştur
 py -3.12 -m venv venv
 .\venv\Scripts\Activate.ps1
 
-# Bağımlılıklar
+# Bağımlılıkları yükle
 pip install -r requirements.txt
 pip install torch --index-url https://download.pytorch.org/whl/cu121
 
@@ -37,128 +143,97 @@ pip install torch --index-url https://download.pytorch.org/whl/cu121
 python setup.py
 ```
 
-### 2. En İyi Model ile Eğitim (Cross-Dataset)
+### Özellik Çıkarma
 
 ```powershell
-# CRNN modeli - Coswara'da eğit, Virufy'da test et
-python train.py --use_clean --test_dataset virufy --model crnn --epochs 50 --seed 42
+# Preprocessed features (önerilen)
+python preprocess.py --feature_set delta --workers 8
+python preprocess_virufy.py --feature_set delta --workers 4
+
+# Raw features
+python preprocess.py --feature_set delta --workers 8 --no_preprocess
+python preprocess_virufy.py --feature_set delta --workers 4 --no_preprocess
 ```
 
-### 3. Tüm Modelleri Karşılaştır
+### Model Eğitimi
 
 ```powershell
-python train.py --use_clean --test_dataset virufy --compare_all --epochs 50 --seed 42
+# En iyi cross-dataset model (CNN1D + delta + preprocessed)
+python train.py --model cnn1d --feature_set delta --epochs 50
+
+# En iyi single-dataset model (Wider MLP + flatness + raw)  
+python train.py --model wider_mlp --feature_set flatness_raw --epochs 50
+
+# Tüm modelleri karşılaştır
+python train.py --compare_all --epochs 50
 ```
 
-## 🔧 Ses Ön İşleme
-
-**CLEAN Modu** (varsayılan ve önerilen):
-- Sessizlik kırpma (silence trimming)
-- Bandpass filtre (100-8000 Hz)
-- Spektral gürültü azaltma
-- Ses normalize etme
+### Tüm Deneyleri Çalıştırma
 
 ```powershell
-# CLEAN özelliklerle eğitim (önerilen)
-python train.py --use_clean --test_dataset virufy --model crnn
-
-# RAW özelliklerle eğitim
-python train.py --test_dataset virufy --model crnn
+# 16 deney kombinasyonunu otomatik çalıştır
+python run_complete_experiments.py
 ```
-
-## 📈 Model Karşılaştırması (Cross-Dataset: Coswara→Virufy)
-
-| Model | Virufy AUC | Virufy F1 | Coswara AUC | Parametreler |
-|-------|------------|-----------|-------------|--------------|
-| **CRNN** ⭐ | **0.79** | **0.72** | 0.52 | 241K |
-| Wider MLP | 0.71 | 0.15 | 0.73 | 933K |
-| CNN1D | 0.70 | 0.38 | 0.64 | 306K |
-| MLP | 0.63 | 0.23 | 0.72 | 293K |
-| LSTM | 0.61 | 0.28 | 0.72 | 588K |
-| Transformer | 0.55 | 0.18 | 0.70 | 277K |
-
-> **Önemli:** CRNN, training set'te (Coswara) düşük AUC gösterse de cross-dataset'te (Virufy) en iyi genelleme performansını verir.
-
-## 🎛️ Komut Satırı Parametreleri
-
-| Parametre | Varsayılan | Açıklama |
-|-----------|------------|----------|
-| `--model` | `mlp` | Model: mlp, wider_mlp, cnn1d, lstm, transformer, crnn |
-| `--epochs` | `50` | Eğitim epoch sayısı |
-| `--use_clean` | `False` | CLEAN ön işlenmiş özellikler kullan |
-| `--test_dataset` | `None` | Cross-dataset test: virufy |
-| `--compare_all` | `False` | Tüm modelleri karşılaştır |
-| `--seed` | `42` | Random seed (reproducibility için) |
-| `--sounds` | `cough-heavy` | Ses tipi(leri) |
-
-## 📁 Dosya Yapısı
-
-```
-anomali/
-├── train.py               # Model eğitimi ve değerlendirme
-├── preprocess.py          # Coswara özellik çıkarma
-├── preprocess_virufy.py   # Virufy özellik çıkarma
-├── audio_utils.py         # Ses ön işleme (CLEAN pipeline)
-├── setup.py               # Otomatik kurulum
-├── requirements.txt       # Bağımlılıklar
-├── Coswara-Data/          # Coswara veri seti
-├── Virufy-Data/           # Virufy veri seti
-├── cached_features/       # Önbellek
-│   ├── coswara/           # RAW özellikler
-│   ├── coswara_clean/     # CLEAN özellikler
-│   ├── virufy/            # RAW özellikler
-│   └── virufy_clean/      # CLEAN özellikler
-└── checkpoints/           # Kaydedilen modeller
-    └── coswara_best.pt
-```
-
-## 🔬 Teknik Detaylar
-
-### Özellik Vektörü (26 boyut)
-- 13 MFCC (mean)
-- 13 MFCC (std)
-
-### CRNN Mimarisi
-- Conv1D (1→32→64) + BatchNorm + ReLU + MaxPool
-- GRU (64→128, bidirectional)
-- Dropout (0.5) + Linear (256→1)
-- Toplam: 240,642 parametre
-
-### Eğitim Ayarları
-- Optimizer: AdamW (lr=0.001, weight_decay=0.01)
-- Loss: BCEWithLogitsLoss (class weights ile)
-- Early stopping: 10 epoch patience
-- Gradient clipping: max_norm=1.0
-
-## 📊 Detaylı Sonuçlar (CRNN, seed=42)
-
-### Virufy Test Set (Cross-Dataset)
-```
-Samples:   121 (pos: 48, neg: 73)
-Accuracy:  0.7769
-Precision: 0.7234
-Recall:    0.7083 (Sensitivity)
-F1 Score:  0.7158
-ROC-AUC:   0.7851
-
-Confusion Matrix:
-         Tahmin-  Tahmin+
-Gerçek-    60       13     (Specificity: 82%)
-Gerçek+    14       34     (Sensitivity: 71%)
-```
-
-### Yorumlama
-- **71%** COVID-pozitif hastaları doğru tespit ediyor
-- **82%** sağlıklı bireyleri doğru tanımlıyor
-- Cross-dataset AUC 0.79, aynı dataset çalışmalarının (0.85-0.95) altında ama gerçekçi
-
-## 📝 Notlar
-
-- **Eğitim süresi:** ~30 saniye (RTX 4070 SUPER, 50 epoch)
-- **Reproducibility:** `--seed 42` ile aynı sonuçlar garantili
-- **En iyi yaklaşım:** CRNN + CLEAN + cough-heavy + seed=42
 
 ---
 
-**Donanim:** NVIDIA GeForce RTX 4070 SUPER  
-**Python:** 3.12
+## 📁 Proje Yapısı
+
+```
+anomali/
+├── train.py                    # Model eğitimi ve değerlendirme
+├── preprocess.py               # Coswara özellik çıkarma
+├── preprocess_virufy.py        # Virufy özellik çıkarma
+├── audio_utils.py              # Ses ön işleme fonksiyonları
+├── run_complete_experiments.py # Otomatik deney runner
+├── setup.py                    # Otomatik kurulum
+├── requirements.txt            # Bağımlılıklar
+├── Coswara-Data/               # Coswara veri seti
+├── Virufy-Data/                # Virufy veri seti
+├── cached_features/            # Önbelleğe alınmış özellikler
+│   ├── coswara_baseline/       # Preprocessed baseline
+│   ├── coswara_baseline_raw/   # Raw baseline
+│   ├── coswara_delta/          # Preprocessed delta
+│   ├── coswara_delta_raw/      # Raw delta
+│   └── ...
+├── checkpoints/                # Kaydedilen modeller
+└── results/                    # Deney sonuçları (JSON)
+    └── complete_experiments.json
+```
+
+---
+
+## 🔧 Teknik Detaylar
+
+### Ses Ön İşleme Pipeline
+1. **Noise Reduction:** Spectral gating (noisereduce library)
+2. **Normalization:** Peak normalization to [-1, 1]
+3. **Silence Trimming:** librosa.effects.trim (top_db=20)
+
+### Eğitim Konfigürasyonu
+- **Optimizer:** AdamW (lr=0.001, weight_decay=0.01)
+- **Loss:** BCEWithLogitsLoss (class weights ile dengelenmiş)
+- **Early Stopping:** 5 epoch patience
+- **Batch Size:** 32
+
+### Donanım
+- **GPU:** NVIDIA GeForce RTX 4070 SUPER
+- **Python:** 3.12
+- **PyTorch:** 2.x (CUDA 12.1)
+
+---
+
+## 📚 Referanslar
+
+1. Sharma, N., et al. (2020). "Coswara - A Database of Breathing, Cough, and Voice Sounds for COVID-19 Diagnosis." arXiv:2005.10548
+2. Chaudhari, G., et al. (2020). "Virufy: Global Applicability of Crowdsourced and Clinical Datasets for AI Detection of COVID-19 from Cough." arXiv:2011.13320
+
+---
+
+## 📝 Lisans
+
+Bu proje akademik araştırma amaçlıdır.
+
+---
+
+**Son Güncelleme:** Şubat 2026

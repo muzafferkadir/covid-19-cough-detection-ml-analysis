@@ -1,16 +1,22 @@
 """
 COVID-19 Detection - Feature Extraction from Coswara Dataset
-Extracts 26-dimensional audio features with preprocessing.
+Extracts audio features with preprocessing. Multiple feature sets available.
 
 Usage:
-    python preprocess.py                        # Extract features
-    python preprocess.py --data_dir path/to/data
+    python preprocess.py                              # Default (25-dim baseline)
+    python preprocess.py --feature_set baseline       # 25-dim (best generalization)
+    python preprocess.py --feature_set delta          # 45-dim (+MFCC Delta)
+    python preprocess.py --no_preprocess              # Skip audio preprocessing (raw audio)
+    python preprocess.py --workers 8                  # Use 8 workers
     
-Features extracted (26 per sound):
-    - Chroma, RMS, Spectral Centroid, Bandwidth, Rolloff, ZCR
-    - 20 MFCCs
+Feature Sets:
+    baseline: 5 spectral + 20 MFCCs = 25 dim (Virufy AUC: 0.726)
+    flatness: baseline + Spectral Flatness = 26 dim
+    contrast: baseline + Spectral Contrast (7) = 32 dim
+    full:     baseline + Contrast + Flatness = 33 dim
+    delta:    baseline + MFCC Delta (20) = 45 dim
     
-Audio Preprocessing (always applied):
+Audio Preprocessing (default ON, use --no_preprocess to disable):
     Trim silence, bandpass filter, spectral noise reduction, normalize
 """
 
@@ -19,14 +25,26 @@ import pandas as pd
 import librosa
 from pathlib import Path
 from tqdm import tqdm
-from typing import Optional
+from typing import Optional, Tuple, Dict, Any
 import argparse
+import multiprocessing as mp
+from functools import partial
+import warnings
+warnings.filterwarnings('ignore')
 
 # Parameters
 SAMPLE_RATE = 22050
 DURATION = 5.0
 COSWARA_DIR = Path("Coswara-Data")
-CACHE_DIR = Path("cached_features/coswara_clean")
+
+# Feature set configurations
+FEATURE_SETS = {
+    'baseline': {'dim': 25, 'cache_suffix': 'baseline'},
+    'flatness': {'dim': 26, 'cache_suffix': 'flatness'},
+    'contrast': {'dim': 32, 'cache_suffix': 'contrast'},
+    'full':     {'dim': 33, 'cache_suffix': 'full'},
+    'delta':    {'dim': 45, 'cache_suffix': 'delta'},
+}
 
 # All available sound types in Coswara
 SOUND_TYPES = [
@@ -51,50 +69,267 @@ def get_label(covid_status: str) -> Optional[int]:
 
 
 def extract_summary_features(y: np.ndarray, sr: int = SAMPLE_RATE) -> np.ndarray:
-    """Extract 26 summary features from audio."""
-    chroma_stft = np.mean(librosa.feature.chroma_stft(y=y, sr=sr))
+    """Extract 33 summary features from audio (FULL feature set).
+    
+    Features:
+        - Basic spectral (5): RMS, Centroid, Bandwidth, Rolloff, ZCR
+        - Spectral Contrast (7): Peak-valley differences in 7 frequency bands
+        - Spectral Flatness (1): Tonality vs noise measure
+        - MFCCs (20): Mel-frequency cepstral coefficients
+    """
+    # Basic spectral features (5)
     rmse = np.mean(librosa.feature.rms(y=y))
     spectral_centroid = np.mean(librosa.feature.spectral_centroid(y=y, sr=sr))
     spectral_bandwidth = np.mean(librosa.feature.spectral_bandwidth(y=y, sr=sr))
     rolloff = np.mean(librosa.feature.spectral_rolloff(y=y, sr=sr))
     zcr = np.mean(librosa.feature.zero_crossing_rate(y))
     
+    # Spectral Contrast (7) - COVID-19 specific, captures peak/valley differences
+    spectral_contrast = librosa.feature.spectral_contrast(y=y, sr=sr, n_bands=6)
+    contrast_means = [np.mean(band) for band in spectral_contrast]  # 7 values (6 bands + 1 valley)
+    
+    # Spectral Flatness (1) - distinguishes tonal vs noise-like sounds
+    spectral_flatness = np.mean(librosa.feature.spectral_flatness(y=y))
+    
+    # MFCCs (20)
     mfcc = librosa.feature.mfcc(y=y, sr=sr, n_mfcc=20)
     mfcc_means = [np.mean(c) for c in mfcc]
     
-    features = [chroma_stft, rmse, spectral_centroid, spectral_bandwidth, rolloff, zcr] + mfcc_means
+    features = (
+        [rmse, spectral_centroid, spectral_bandwidth, rolloff, zcr] +  # 5
+        contrast_means +  # 7
+        [spectral_flatness] +  # 1
+        mfcc_means  # 20
+    )  # Total: 33
+    
     return np.array(features, dtype=np.float32)
 
 
+def extract_baseline_features(y: np.ndarray, sr: int = SAMPLE_RATE) -> np.ndarray:
+    """Extract 25 baseline features (best generalization so far).
+    
+    Features: 5 spectral + 20 MFCCs = 25 dim
+    """
+    # Basic spectral features (5)
+    rmse = np.mean(librosa.feature.rms(y=y))
+    spectral_centroid = np.mean(librosa.feature.spectral_centroid(y=y, sr=sr))
+    spectral_bandwidth = np.mean(librosa.feature.spectral_bandwidth(y=y, sr=sr))
+    rolloff = np.mean(librosa.feature.spectral_rolloff(y=y, sr=sr))
+    zcr = np.mean(librosa.feature.zero_crossing_rate(y))
+    
+    # MFCCs (20)
+    mfcc = librosa.feature.mfcc(y=y, sr=sr, n_mfcc=20)
+    mfcc_means = [np.mean(c) for c in mfcc]
+    
+    features = [rmse, spectral_centroid, spectral_bandwidth, rolloff, zcr] + mfcc_means
+    return np.array(features, dtype=np.float32)
 
 
-def preprocess_coswara(data_dir: Path = COSWARA_DIR, cache_dir: Path = CACHE_DIR):
+def extract_flatness_features(y: np.ndarray, sr: int = SAMPLE_RATE) -> np.ndarray:
+    """Extract 26 features: baseline + Spectral Flatness."""
+    # Basic spectral features (5)
+    rmse = np.mean(librosa.feature.rms(y=y))
+    spectral_centroid = np.mean(librosa.feature.spectral_centroid(y=y, sr=sr))
+    spectral_bandwidth = np.mean(librosa.feature.spectral_bandwidth(y=y, sr=sr))
+    rolloff = np.mean(librosa.feature.spectral_rolloff(y=y, sr=sr))
+    zcr = np.mean(librosa.feature.zero_crossing_rate(y))
+    
+    # Spectral Flatness (1)
+    spectral_flatness = np.mean(librosa.feature.spectral_flatness(y=y))
+    
+    # MFCCs (20)
+    mfcc = librosa.feature.mfcc(y=y, sr=sr, n_mfcc=20)
+    mfcc_means = [np.mean(c) for c in mfcc]
+    
+    features = (
+        [rmse, spectral_centroid, spectral_bandwidth, rolloff, zcr] +
+        [spectral_flatness] +
+        mfcc_means
+    )
+    return np.array(features, dtype=np.float32)
+
+
+def extract_contrast_features(y: np.ndarray, sr: int = SAMPLE_RATE) -> np.ndarray:
+    """Extract 32 features: baseline + Spectral Contrast (7)."""
+    # Basic spectral features (5)
+    rmse = np.mean(librosa.feature.rms(y=y))
+    spectral_centroid = np.mean(librosa.feature.spectral_centroid(y=y, sr=sr))
+    spectral_bandwidth = np.mean(librosa.feature.spectral_bandwidth(y=y, sr=sr))
+    rolloff = np.mean(librosa.feature.spectral_rolloff(y=y, sr=sr))
+    zcr = np.mean(librosa.feature.zero_crossing_rate(y))
+    
+    # Spectral Contrast (7)
+    spectral_contrast = librosa.feature.spectral_contrast(y=y, sr=sr, n_bands=6)
+    contrast_means = [np.mean(band) for band in spectral_contrast]
+    
+    # MFCCs (20)
+    mfcc = librosa.feature.mfcc(y=y, sr=sr, n_mfcc=20)
+    mfcc_means = [np.mean(c) for c in mfcc]
+    
+    features = (
+        [rmse, spectral_centroid, spectral_bandwidth, rolloff, zcr] +
+        contrast_means +
+        mfcc_means
+    )
+    return np.array(features, dtype=np.float32)
+
+
+def extract_delta_features(y: np.ndarray, sr: int = SAMPLE_RATE) -> np.ndarray:
+    """Extract 45 features: baseline + MFCC Delta (temporal dynamics).
+    
+    Features: 5 spectral + 20 MFCCs + 20 MFCC Deltas = 45 dim
+    MFCC Delta captures temporal changes in cough patterns.
+    """
+    # Basic spectral features (5)
+    rmse = np.mean(librosa.feature.rms(y=y))
+    spectral_centroid = np.mean(librosa.feature.spectral_centroid(y=y, sr=sr))
+    spectral_bandwidth = np.mean(librosa.feature.spectral_bandwidth(y=y, sr=sr))
+    rolloff = np.mean(librosa.feature.spectral_rolloff(y=y, sr=sr))
+    zcr = np.mean(librosa.feature.zero_crossing_rate(y))
+    
+    # MFCCs (20)
+    mfcc = librosa.feature.mfcc(y=y, sr=sr, n_mfcc=20)
+    mfcc_means = [np.mean(c) for c in mfcc]
+    
+    # MFCC Delta (20) - temporal dynamics
+    mfcc_delta = librosa.feature.delta(mfcc)
+    mfcc_delta_means = [np.mean(d) for d in mfcc_delta]
+    
+    features = (
+        [rmse, spectral_centroid, spectral_bandwidth, rolloff, zcr] +
+        mfcc_means +
+        mfcc_delta_means
+    )
+    return np.array(features, dtype=np.float32)
+
+
+def get_feature_extractor(feature_set: str):
+    """Get the appropriate feature extractor function."""
+    extractors = {
+        'baseline': extract_baseline_features,
+        'flatness': extract_flatness_features,
+        'contrast': extract_contrast_features,
+        'full': extract_summary_features,
+        'delta': extract_delta_features,
+    }
+    return extractors.get(feature_set, extract_baseline_features)
+
+
+def process_single_user(args: Tuple[str, int, Path, Path, str, bool]) -> Tuple[str, bool]:
+    """Process a single user's audio files (for multiprocessing).
+    
+    Args:
+        args: Tuple of (user_id, label, user_folder, cache_dir, feature_set, use_preprocess)
+    
+    Returns:
+        Tuple of (user_id, success_flag)
+    """
+    user_id, label, user_folder, cache_dir, feature_set, use_preprocess = args
+    
+    # Check if already processed
+    cache_file = cache_dir / f"{user_id}.npz"
+    if cache_file.exists():
+        return (user_id, True)
+    
+    # Get the feature extractor for this feature set
+    feature_extractor = get_feature_extractor(feature_set)
+    
+    # Initialize audio preprocessor (per-process) if enabled
+    audio_preprocessor = None
+    if use_preprocess:
+        try:
+            from audio_utils import AudioPreprocessor
+            audio_preprocessor = AudioPreprocessor(
+                target_sr=SAMPLE_RATE,
+                target_duration=DURATION,
+                trim_silence=True,
+                normalize=True,
+                reduce_noise=True
+            )
+        except ImportError:
+            pass
+    
+    # Extract features for each sound type
+    user_features = {}
+    
+    for sound_type in SOUND_TYPES:
+        audio_path = user_folder / f"{sound_type}.wav"
+        
+        if not audio_path.exists():
+            continue
+        
+        try:
+            y, sr = librosa.load(audio_path, sr=SAMPLE_RATE, duration=DURATION, mono=True)
+            
+            if len(y) < sr * 0.5:  # Skip very short audio (< 0.5 sec)
+                continue
+            
+            # Apply audio preprocessing if available
+            if audio_preprocessor is not None:
+                try:
+                    y = audio_preprocessor.process(y, sr)
+                except Exception:
+                    pass
+            
+            features = feature_extractor(y, sr)
+            user_features[sound_type] = features
+            
+        except Exception:
+            continue
+    
+    # Save if we have at least one sound type
+    if user_features:
+        np.savez(
+            cache_file,
+            label=label,
+            user_id=user_id,
+            **user_features
+        )
+        return (user_id, True)
+    
+    return (user_id, False)
+
+
+def preprocess_coswara(data_dir: Path = COSWARA_DIR, cache_dir: Path = None, 
+                       num_workers: int = None, feature_set: str = 'baseline',
+                       use_preprocess: bool = True):
     """Extract features from all Coswara audio files and cache them.
     
     Args:
         data_dir: Path to Coswara-Data folder
-        cache_dir: Path to cache directory
+        cache_dir: Path to cache directory (auto-set based on feature_set if None)
+        num_workers: Number of parallel workers (default: CPU count)
+        feature_set: Feature set to use ('baseline', 'flatness', 'contrast', 'full', 'delta')
+        use_preprocess: Whether to apply audio preprocessing (default: True)
     """
+    if num_workers is None:
+        num_workers = mp.cpu_count()
     
-    feature_extractor = extract_summary_features
+    # Set cache directory based on feature set and preprocessing
+    if cache_dir is None:
+        cache_suffix = FEATURE_SETS[feature_set]['cache_suffix']
+        if use_preprocess:
+            cache_dir = Path(f"cached_features/coswara_{cache_suffix}")
+        else:
+            cache_dir = Path(f"cached_features/coswara_{cache_suffix}_raw")
     
-    print(f"Feature extraction: 26 dim")
+    feature_dim = FEATURE_SETS[feature_set]['dim']
+    preprocess_status = "ENABLED" if use_preprocess else "DISABLED"
     
-    # Import audio preprocessor
-    audio_preprocessor = None
-    try:
-        from audio_utils import AudioPreprocessor
-        
-        audio_preprocessor = AudioPreprocessor(
-            target_sr=SAMPLE_RATE,
-            target_duration=DURATION,
-            trim_silence=True,
-            normalize=True,
-            reduce_noise=True
-        )
-        print("Audio preprocessing: noise reduction, normalization, trimming")
-    except ImportError:
-        print("WARNING: audio_utils.py not found, using raw audio")
+    print(f"Cache directory: {cache_dir}")
+    print(f"Feature set: {feature_set} ({feature_dim} dim)")
+    print(f"Audio preprocessing: {preprocess_status}")
+    print(f"Workers: {num_workers}")
+    
+    # Check audio preprocessor availability
+    if use_preprocess:
+        try:
+            from audio_utils import AudioPreprocessor
+            print("  - noise reduction, normalization, trimming")
+        except ImportError:
+            print("WARNING: audio_utils.py not found, falling back to raw audio")
+    else:
+        print("  - Using raw audio (no preprocessing)")
     
     cache_dir.mkdir(parents=True, exist_ok=True)
     
@@ -123,65 +358,44 @@ def preprocess_coswara(data_dir: Path = COSWARA_DIR, cache_dir: Path = CACHE_DIR
                     user_folders[user_folder.name] = user_folder
     print(f"Found {len(user_folders)} user folders")
     
-    # Process each user
+    # Prepare tasks (include feature_set and use_preprocess for multiprocessing)
+    tasks = []
+    for _, row in df_filtered.iterrows():
+        user_id = row['id']
+        label = int(row['label'])
+        user_folder = user_folders.get(user_id)
+        
+        if user_folder is not None:
+            tasks.append((user_id, label, user_folder, cache_dir, feature_set, use_preprocess))
+    
+    print(f"Tasks to process: {len(tasks)}")
+    
+    # Process in parallel
     processed = 0
     skipped = 0
     
-    for _, row in tqdm(df_filtered.iterrows(), total=len(df_filtered), desc="Extracting features"):
-        user_id = row['id']
-        label = int(row['label'])
+    if num_workers > 1:
+        # Parallel processing
+        with mp.Pool(processes=num_workers) as pool:
+            results = list(tqdm(
+                pool.imap(process_single_user, tasks),
+                total=len(tasks),
+                desc="Extracting features"
+            ))
         
-        user_folder = user_folders.get(user_id)
-        if user_folder is None:
-            skipped += 1
-            continue
-        
-        # Check if already processed
-        cache_file = cache_dir / f"{user_id}.npz"
-        if cache_file.exists():
-            processed += 1
-            continue
-        
-        # Extract features for each sound type
-        user_features = {}
-        
-        for sound_type in SOUND_TYPES:
-            audio_path = user_folder / f"{sound_type}.wav"
-            
-            if not audio_path.exists():
-                continue
-            
-            try:
-                y, sr = librosa.load(audio_path, sr=SAMPLE_RATE, duration=DURATION, mono=True)
-                
-                if len(y) < sr * 0.5:  # Skip very short audio (< 0.5 sec)
-                    continue
-                
-                # Apply audio preprocessing if enabled
-                if audio_preprocessor is not None:
-                    try:
-                        y = audio_preprocessor.process(y, sr)
-                    except Exception as e:
-                        # If preprocessing fails, use raw audio
-                        pass
-                
-                features = feature_extractor(y, sr)
-                user_features[sound_type] = features
-                
-            except Exception as e:
-                continue
-        
-        # Save if we have at least one sound type
-        if user_features:
-            np.savez(
-                cache_file,
-                label=label,
-                user_id=user_id,
-                **user_features
-            )
-            processed += 1
-        else:
-            skipped += 1
+        for user_id, success in results:
+            if success:
+                processed += 1
+            else:
+                skipped += 1
+    else:
+        # Single-threaded processing
+        for task in tqdm(tasks, desc="Extracting features"):
+            user_id, success = process_single_user(task)
+            if success:
+                processed += 1
+            else:
+                skipped += 1
     
     print(f"\nProcessing complete!")
     print(f"  Processed: {processed}")
@@ -244,10 +458,22 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description='Preprocess Coswara dataset')
     parser.add_argument('--data_dir', type=str, default='Coswara-Data')
     parser.add_argument('--cache_dir', type=str, default=None)
+    parser.add_argument('--workers', type=int, default=None, 
+                        help='Number of parallel workers (default: CPU count)')
+    parser.add_argument('--feature_set', type=str, default='baseline',
+                        choices=['baseline', 'flatness', 'contrast', 'full', 'delta'],
+                        help='Feature set: baseline(25), flatness(26), contrast(32), full(33), delta(45)')
+    parser.add_argument('--no_preprocess', action='store_true',
+                        help='Disable audio preprocessing (use raw audio)')
     
     args = parser.parse_args()
     
-    cache_dir = Path(args.cache_dir) if args.cache_dir else CACHE_DIR
+    cache_dir = Path(args.cache_dir) if args.cache_dir else None
     
-    print(f"Cache directory: {cache_dir}")
-    preprocess_coswara(Path(args.data_dir), cache_dir)
+    preprocess_coswara(
+        Path(args.data_dir), 
+        cache_dir, 
+        num_workers=args.workers,
+        feature_set=args.feature_set,
+        use_preprocess=not args.no_preprocess
+    )

@@ -1,6 +1,6 @@
 """
 COVID-19 Detection - Feature Extraction from Virufy Dataset
-Extracts 26-dimensional audio features with preprocessing.
+Extracts audio features with preprocessing. Multiple feature sets available.
 
 Virufy dataset: https://github.com/virufy/virufy-data
 Contains clinical cough recordings labeled with COVID-19 PCR test results.
@@ -15,8 +15,10 @@ Dataset structure:
             └── neg/  (COVID negative coughs)
 
 Usage:
-    python preprocess_virufy.py
-    python preprocess_virufy.py --data_dir path/to/data
+    python preprocess_virufy.py                         # Default (baseline)
+    python preprocess_virufy.py --feature_set baseline  # 25-dim
+    python preprocess_virufy.py --feature_set delta     # 45-dim (+MFCC Delta)
+    python preprocess_virufy.py --workers 4
 """
 
 import numpy as np
@@ -24,14 +26,28 @@ import pandas as pd
 import librosa
 from pathlib import Path
 from tqdm import tqdm
-from typing import Optional
+from typing import Optional, Tuple
 import argparse
+import multiprocessing as mp
+from functools import partial
+import warnings
+
+# Suppress librosa warnings for cleaner output
+warnings.filterwarnings('ignore', category=UserWarning)
 
 # Parameters
 SAMPLE_RATE = 22050
 DURATION = 5.0
 VIRUFY_DIR = Path("Virufy-Data")
-CACHE_DIR = Path("cached_features/virufy_clean")
+
+# Feature set configurations (same as Coswara)
+FEATURE_SETS = {
+    'baseline': {'dim': 25, 'cache_suffix': 'baseline'},
+    'flatness': {'dim': 26, 'cache_suffix': 'flatness'},
+    'contrast': {'dim': 32, 'cache_suffix': 'contrast'},
+    'full':     {'dim': 33, 'cache_suffix': 'full'},
+    'delta':    {'dim': 45, 'cache_suffix': 'delta'},
+}
 
 
 def get_label(pcr_result: str) -> Optional[int]:
@@ -50,19 +66,105 @@ def get_label(pcr_result: str) -> Optional[int]:
 
 
 def extract_summary_features(y: np.ndarray, sr: int = SAMPLE_RATE) -> np.ndarray:
-    """Extract 26 summary features from audio (same as Coswara)."""
-    chroma_stft = np.mean(librosa.feature.chroma_stft(y=y, sr=sr))
+    """Extract 33 summary features from audio (FULL feature set)."""
     rmse = np.mean(librosa.feature.rms(y=y))
     spectral_centroid = np.mean(librosa.feature.spectral_centroid(y=y, sr=sr))
     spectral_bandwidth = np.mean(librosa.feature.spectral_bandwidth(y=y, sr=sr))
     rolloff = np.mean(librosa.feature.spectral_rolloff(y=y, sr=sr))
     zcr = np.mean(librosa.feature.zero_crossing_rate(y))
-    
+    spectral_contrast = librosa.feature.spectral_contrast(y=y, sr=sr, n_bands=6)
+    contrast_means = [np.mean(band) for band in spectral_contrast]
+    spectral_flatness = np.mean(librosa.feature.spectral_flatness(y=y))
     mfcc = librosa.feature.mfcc(y=y, sr=sr, n_mfcc=20)
     mfcc_means = [np.mean(c) for c in mfcc]
     
-    features = [chroma_stft, rmse, spectral_centroid, spectral_bandwidth, rolloff, zcr] + mfcc_means
+    features = (
+        [rmse, spectral_centroid, spectral_bandwidth, rolloff, zcr] +
+        contrast_means + [spectral_flatness] + mfcc_means
+    )
     return np.array(features, dtype=np.float32)
+
+
+def extract_baseline_features(y: np.ndarray, sr: int = SAMPLE_RATE) -> np.ndarray:
+    """Extract 25 baseline features (best generalization)."""
+    rmse = np.mean(librosa.feature.rms(y=y))
+    spectral_centroid = np.mean(librosa.feature.spectral_centroid(y=y, sr=sr))
+    spectral_bandwidth = np.mean(librosa.feature.spectral_bandwidth(y=y, sr=sr))
+    rolloff = np.mean(librosa.feature.spectral_rolloff(y=y, sr=sr))
+    zcr = np.mean(librosa.feature.zero_crossing_rate(y))
+    mfcc = librosa.feature.mfcc(y=y, sr=sr, n_mfcc=20)
+    mfcc_means = [np.mean(c) for c in mfcc]
+    
+    features = [rmse, spectral_centroid, spectral_bandwidth, rolloff, zcr] + mfcc_means
+    return np.array(features, dtype=np.float32)
+
+
+def extract_flatness_features(y: np.ndarray, sr: int = SAMPLE_RATE) -> np.ndarray:
+    """Extract 26 features: baseline + Spectral Flatness."""
+    rmse = np.mean(librosa.feature.rms(y=y))
+    spectral_centroid = np.mean(librosa.feature.spectral_centroid(y=y, sr=sr))
+    spectral_bandwidth = np.mean(librosa.feature.spectral_bandwidth(y=y, sr=sr))
+    rolloff = np.mean(librosa.feature.spectral_rolloff(y=y, sr=sr))
+    zcr = np.mean(librosa.feature.zero_crossing_rate(y))
+    spectral_flatness = np.mean(librosa.feature.spectral_flatness(y=y))
+    mfcc = librosa.feature.mfcc(y=y, sr=sr, n_mfcc=20)
+    mfcc_means = [np.mean(c) for c in mfcc]
+    
+    features = (
+        [rmse, spectral_centroid, spectral_bandwidth, rolloff, zcr] +
+        [spectral_flatness] + mfcc_means
+    )
+    return np.array(features, dtype=np.float32)
+
+
+def extract_contrast_features(y: np.ndarray, sr: int = SAMPLE_RATE) -> np.ndarray:
+    """Extract 32 features: baseline + Spectral Contrast (7)."""
+    rmse = np.mean(librosa.feature.rms(y=y))
+    spectral_centroid = np.mean(librosa.feature.spectral_centroid(y=y, sr=sr))
+    spectral_bandwidth = np.mean(librosa.feature.spectral_bandwidth(y=y, sr=sr))
+    rolloff = np.mean(librosa.feature.spectral_rolloff(y=y, sr=sr))
+    zcr = np.mean(librosa.feature.zero_crossing_rate(y))
+    spectral_contrast = librosa.feature.spectral_contrast(y=y, sr=sr, n_bands=6)
+    contrast_means = [np.mean(band) for band in spectral_contrast]
+    mfcc = librosa.feature.mfcc(y=y, sr=sr, n_mfcc=20)
+    mfcc_means = [np.mean(c) for c in mfcc]
+    
+    features = (
+        [rmse, spectral_centroid, spectral_bandwidth, rolloff, zcr] +
+        contrast_means + mfcc_means
+    )
+    return np.array(features, dtype=np.float32)
+
+
+def extract_delta_features(y: np.ndarray, sr: int = SAMPLE_RATE) -> np.ndarray:
+    """Extract 45 features: baseline + MFCC Delta (temporal dynamics)."""
+    rmse = np.mean(librosa.feature.rms(y=y))
+    spectral_centroid = np.mean(librosa.feature.spectral_centroid(y=y, sr=sr))
+    spectral_bandwidth = np.mean(librosa.feature.spectral_bandwidth(y=y, sr=sr))
+    rolloff = np.mean(librosa.feature.spectral_rolloff(y=y, sr=sr))
+    zcr = np.mean(librosa.feature.zero_crossing_rate(y))
+    mfcc = librosa.feature.mfcc(y=y, sr=sr, n_mfcc=20)
+    mfcc_means = [np.mean(c) for c in mfcc]
+    mfcc_delta = librosa.feature.delta(mfcc)
+    mfcc_delta_means = [np.mean(d) for d in mfcc_delta]
+    
+    features = (
+        [rmse, spectral_centroid, spectral_bandwidth, rolloff, zcr] +
+        mfcc_means + mfcc_delta_means
+    )
+    return np.array(features, dtype=np.float32)
+
+
+def get_feature_extractor(feature_set: str):
+    """Get the appropriate feature extractor function."""
+    extractors = {
+        'baseline': extract_baseline_features,
+        'flatness': extract_flatness_features,
+        'contrast': extract_contrast_features,
+        'full': extract_summary_features,
+        'delta': extract_delta_features,
+    }
+    return extractors.get(feature_set, extract_baseline_features)
 
 
 def find_audio_files(data_dir: Path) -> list:
@@ -84,7 +186,65 @@ def find_audio_files(data_dir: Path) -> list:
     return audio_files
 
 
-def preprocess_virufy(data_dir: Path = VIRUFY_DIR, cache_dir: Path = CACHE_DIR):
+def process_single_sample(args: Tuple[Path, int, Path, bool, str]) -> Tuple[str, bool]:
+    """Process a single audio sample (for multiprocessing).
+    
+    Args:
+        args: Tuple of (audio_path, label, cache_dir, use_preprocessing, feature_set)
+        
+    Returns:
+        Tuple of (sample_id, success)
+    """
+    audio_path, label, cache_dir, use_preprocessing, feature_set = args
+    sample_id = audio_path.stem
+    cache_file = cache_dir / f"{sample_id}.npz"
+    
+    # Skip if already processed
+    if cache_file.exists():
+        return sample_id, True
+    
+    try:
+        # Load audio
+        y, sr = librosa.load(str(audio_path), sr=SAMPLE_RATE, duration=DURATION, mono=True)
+        
+        if len(y) < sr * 0.1:  # Skip very short audio (< 0.1 sec)
+            return sample_id, False
+        
+        # Apply audio preprocessing if enabled
+        if use_preprocessing:
+            try:
+                from audio_utils import AudioPreprocessor
+                audio_preprocessor = AudioPreprocessor(
+                    target_sr=SAMPLE_RATE,
+                    target_duration=DURATION,
+                    trim_silence=True,
+                    normalize=True,
+                    reduce_noise=True
+                )
+                y = audio_preprocessor.process(y, sr)
+            except ImportError:
+                pass
+        
+        # Get feature extractor and extract features
+        feature_extractor = get_feature_extractor(feature_set)
+        features = feature_extractor(y, sr)
+        
+        # Save features
+        np.savez(
+            cache_file,
+            label=label,
+            sample_id=sample_id,
+            cough=features  # Store as 'cough' for compatibility
+        )
+        return sample_id, True
+        
+    except Exception as e:
+        return sample_id, False
+
+
+def preprocess_virufy(data_dir: Path = VIRUFY_DIR, cache_dir: Path = None, 
+                      num_workers: int = None, feature_set: str = 'baseline',
+                      use_preprocess: bool = True):
     """Extract features from all Virufy audio files and cache them.
     
     Virufy segmented structure:
@@ -93,28 +253,42 @@ def preprocess_virufy(data_dir: Path = VIRUFY_DIR, cache_dir: Path = CACHE_DIR):
         
     Args:
         data_dir: Path to Virufy-Data folder
-        cache_dir: Path to cache directory
+        cache_dir: Path to cache directory (auto-set based on feature_set if None)
+        num_workers: Number of parallel workers (None = auto)
+        feature_set: Feature set to use
+        use_preprocess: Whether to apply audio preprocessing (default: True)
     """
+    # Determine number of workers
+    if num_workers is None:
+        num_workers = max(1, mp.cpu_count() - 1)
     
-    feature_extractor = extract_summary_features
+    # Set cache directory based on feature set and preprocessing
+    if cache_dir is None:
+        cache_suffix = FEATURE_SETS[feature_set]['cache_suffix']
+        if use_preprocess:
+            cache_dir = Path(f"cached_features/virufy_{cache_suffix}")
+        else:
+            cache_dir = Path(f"cached_features/virufy_{cache_suffix}_raw")
     
-    print(f"Feature extraction: 26 dim")
+    feature_dim = FEATURE_SETS[feature_set]['dim']
+    preprocess_status = "ENABLED" if use_preprocess else "DISABLED"
     
-    # Import audio preprocessor
-    audio_preprocessor = None
-    try:
-        from audio_utils import AudioPreprocessor
-        
-        audio_preprocessor = AudioPreprocessor(
-            target_sr=SAMPLE_RATE,
-            target_duration=DURATION,
-            trim_silence=True,
-            normalize=True,
-            reduce_noise=True
-        )
-        print("Audio preprocessing: noise reduction, normalization, trimming")
-    except ImportError:
-        print("WARNING: audio_utils.py not found, using raw audio")
+    print(f"Cache directory: {cache_dir}")
+    print(f"Feature set: {feature_set} ({feature_dim} dim)")
+    print(f"Audio preprocessing: {preprocess_status}")
+    print(f"Workers: {num_workers}")
+    
+    # Check audio preprocessor availability if preprocessing is enabled
+    use_preprocessing = use_preprocess
+    if use_preprocess:
+        try:
+            from audio_utils import AudioPreprocessor
+            print("  - noise reduction, normalization, trimming")
+        except ImportError:
+            print("WARNING: audio_utils.py not found, falling back to raw audio")
+            use_preprocessing = False
+    else:
+        print("  - Using raw audio (no preprocessing)")
     
     cache_dir.mkdir(parents=True, exist_ok=True)
     
@@ -160,46 +334,32 @@ def preprocess_virufy(data_dir: Path = VIRUFY_DIR, cache_dir: Path = CACHE_DIR):
         print("ERROR: No audio files found!")
         return
     
-    # Process each audio file
+    # Prepare tasks for parallel processing (include feature_set)
+    tasks = [(audio_path, label, cache_dir, use_preprocessing, feature_set) 
+             for audio_path, label in audio_samples]
+    
+    # Process in parallel (or sequential if workers=1)
     processed = 0
     skipped = 0
     
-    for audio_path, label in tqdm(audio_samples, desc="Extracting features"):
-        sample_id = audio_path.stem
-        
-        # Check if already processed
-        cache_file = cache_dir / f"{sample_id}.npz"
-        if cache_file.exists():
+    if num_workers > 1:
+        with mp.Pool(processes=num_workers) as pool:
+            results = list(tqdm(
+                pool.imap(process_single_sample, tasks),
+                total=len(tasks),
+                desc="Extracting features"
+            ))
+    else:
+        results = []
+        for task in tqdm(tasks, desc="Extracting features"):
+            results.append(process_single_sample(task))
+    
+    # Count results
+    for sample_id, success in results:
+        if success:
             processed += 1
-            continue
-        
-        try:
-            # Load and process audio
-            y, sr = librosa.load(str(audio_path), sr=SAMPLE_RATE, duration=DURATION, mono=True)
-            
-            if len(y) < sr * 0.1:  # Skip very short audio (< 0.1 sec)
-                skipped += 1
-                continue
-            
-            # Apply audio preprocessing if enabled
-            if audio_preprocessor is not None:
-                y = audio_preprocessor.process(y, sr)
-            
-            features = feature_extractor(y, sr)
-            
-            # Save features
-            np.savez(
-                cache_file,
-                label=label,
-                sample_id=sample_id,
-                cough=features  # Store as 'cough' for compatibility
-            )
-            processed += 1
-            
-        except Exception as e:
-            print(f"\n  Warning: Could not process {audio_path.name}: {e}")
+        else:
             skipped += 1
-            continue
     
     print(f"\nProcessing complete!")
     print(f"  Processed: {processed}")
@@ -253,10 +413,22 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description='Preprocess Virufy dataset')
     parser.add_argument('--data_dir', type=str, default='Virufy-Data')
     parser.add_argument('--cache_dir', type=str, default=None)
+    parser.add_argument('--workers', type=int, default=None,
+                       help='Number of parallel workers (default: auto)')
+    parser.add_argument('--feature_set', type=str, default='baseline',
+                        choices=['baseline', 'flatness', 'contrast', 'full', 'delta'],
+                        help='Feature set: baseline(25), flatness(26), contrast(32), full(33), delta(45)')
+    parser.add_argument('--no_preprocess', action='store_true',
+                        help='Disable audio preprocessing (use raw audio)')
     
     args = parser.parse_args()
     
-    cache_dir = Path(args.cache_dir) if args.cache_dir else CACHE_DIR
+    cache_dir = Path(args.cache_dir) if args.cache_dir else None
     
-    print(f"Cache directory: {cache_dir}")
-    preprocess_virufy(Path(args.data_dir), cache_dir)
+    preprocess_virufy(
+        Path(args.data_dir), 
+        cache_dir, 
+        num_workers=args.workers,
+        feature_set=args.feature_set,
+        use_preprocess=not args.no_preprocess
+    )

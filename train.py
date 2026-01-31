@@ -39,9 +39,22 @@ def set_seed(seed: int = 42):
     torch.backends.cudnn.benchmark = False
 
 
-# Parameters
-CACHE_DIR_COSWARA = Path("cached_features/coswara_clean")
-CACHE_DIR_VIRUFY = Path("cached_features/virufy_clean")
+# Parameters - Feature set cache directories
+def get_cache_dirs(feature_set: str = 'baseline'):
+    """Get cache directories for a given feature set.
+    
+    Supports both preprocessed and raw audio caches:
+        - 'baseline' -> coswara_baseline, virufy_baseline
+        - 'delta_raw' -> coswara_delta_raw, virufy_delta_raw
+    """
+    return (
+        Path(f"cached_features/coswara_{feature_set}"),
+        Path(f"cached_features/virufy_{feature_set}")
+    )
+
+# Default (for backward compatibility)
+CACHE_DIR_COSWARA = Path("cached_features/coswara_baseline")
+CACHE_DIR_VIRUFY = Path("cached_features/virufy_baseline")
 
 # Available sound types
 SOUND_TYPES = [
@@ -681,28 +694,36 @@ def main():
     parser.add_argument('--seed', type=int, default=42, help='Random seed')
     parser.add_argument('--sounds', type=str, nargs='+', default=['cough-heavy'],
                         choices=SOUND_TYPES, help='Sound types to use from Coswara')
+    parser.add_argument('--feature_set', type=str, default='baseline',
+                        choices=['baseline', 'flatness', 'contrast', 'full', 'delta',
+                                'baseline_raw', 'flatness_raw', 'contrast_raw', 'full_raw', 'delta_raw'],
+                        help='Feature set: baseline(25), flatness(26), contrast(32), full(33), delta(45). Add _raw suffix for raw audio.')
     
     args = parser.parse_args()
     set_seed(args.seed)
     
+    # Get cache directories for the feature set
+    cache_dir_coswara, cache_dir_virufy = get_cache_dirs(args.feature_set)
+    
     print("="*60)
     print("COVID-19 Cough Classification")
     print("="*60)
+    print(f"Feature set: {args.feature_set}")
     print(f"Model: {args.model.upper()}")
     print(f"Sound types: {args.sounds}")
     
     # Load training data (Coswara)
-    X, y = load_cached_data(CACHE_DIR_COSWARA, args.sounds, dataset_name="coswara")
+    X, y = load_cached_data(cache_dir_coswara, args.sounds, dataset_name="coswara")
     num_sounds = len(args.sounds)
     
     # Load Virufy test data
     X_external, y_external = None, None
     external_name = "Virufy"
     try:
-        X_external, y_external = load_cached_data(CACHE_DIR_VIRUFY, ['cough'], dataset_name="virufy")
+        X_external, y_external = load_cached_data(cache_dir_virufy, ['cough'], dataset_name="virufy")
     except FileNotFoundError as e:
         print(f"\nWarning: Could not load Virufy data - {e}")
-        print("Run: python preprocess_virufy.py")
+        print(f"Run: python preprocess_virufy.py --feature_set {args.feature_set}")
     
     if args.compare_all:
         # Compare all models
