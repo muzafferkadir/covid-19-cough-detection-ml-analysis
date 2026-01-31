@@ -1,11 +1,14 @@
-# COVID-19 �ks�r�k Siniflandirma Projesi 
+# COVID-19 Öksürük Sınıflandırma Projesi 
 
-�ks�r�k ve nefes seslerinden COVID-19 tespiti yapan derin �grenme projesi.
+Öksürük ve nefes seslerinden COVID-19 tespiti yapan derin öğrenme projesi.
 
-**Veri Seti:** [Coswara](https://github.com/iiscleap/Coswara-Data) - PCR test sonu�lariyla dogrulanmis etiketler  
-**En Iyi Sonu�:** AUC 0.86, F1 0.70, Accuracy 82%
+**Veri Setleri:** 
+- [Coswara](https://github.com/iiscleap/Coswara-Data) - PCR test sonuçlarıyla doğrulanmış etiketler (~2000 örnek)
+- [Virufy](https://github.com/virufy/virufy-data) - Klinik ortamda toplanan öksürük sesleri (121 segmentli örnek)
 
-##  Hizli Baslangi� (Sifirdan)
+**En İyi Sonuç:** AUC 0.86, F1 0.70, Accuracy 82% (Coswara)
+
+## Hızlı Başlangıç (Sıfırdan)
 
 ### 1. Projeyi klonla
 
@@ -14,42 +17,60 @@ git clone <repo-url>
 cd anomali
 ```
 
-### 2. Ortami kur
+### 2. Ortamı kur
 
 ```powershell
 # Virtual environment
 py -3.12 -m venv venv
 .\venv\Scripts\Activate.ps1
 
-# K�t�phaneler
+# Kütüphaneler
 pip install -r requirements.txt
 
-# PyTorch (CUDA i�in)
+# PyTorch (CUDA için)
 pip install torch --index-url https://download.pytorch.org/whl/cu121
 ```
 
 ### 3. Otomatik Kurulum
 
 ```powershell
+# Her iki veri setini kur
 python setup.py
+
+# Sadece Coswara
+python setup.py --dataset coswara
+
+# Sadece Virufy
+python setup.py --dataset virufy
 ```
 
 Bu komut:
 - Coswara veri setini indirir (~5GB)
-- Ses dosyalarini �ikarir
-- �zellikleri extract eder
+- Virufy veri setini indirir (~50MB)
+- Ses dosyalarını çıkarır
+- Özellikleri extract eder
 
-### 4. Egitim
+### 4. Eğitim
 
 ```powershell
-# Tek ses tipi ile hizli test
+# Tek ses tipi ile hızlı test
 python train.py --sounds cough-heavy --epochs 50
 
-# T�m ses tipleri (en iyi sonu� - AUC 0.86)
+# Tüm ses tipleri (en iyi sonuç - AUC 0.86)
 python train.py --sounds cough-heavy cough-shallow breathing-deep breathing-shallow vowel-a vowel-e vowel-o counting-normal counting-fast
 ```
 
-##  Modeller
+### 5. Cross-Dataset Evaluation (Coswara'da Eğit, Virufy'da Test)
+
+```powershell
+# Coswara'da eğit, Virufy'da test et
+python train.py --sounds cough-heavy --test_dataset virufy
+
+# Tüm modelleri karşılaştır (cross-dataset)
+python train.py --compare_all --sounds cough-heavy --test_dataset virufy
+```
+
+## Modeller
 
 | Model | AUC | F1 | Parametreler |
 |-------|-----|----|--------------| 
@@ -60,35 +81,53 @@ python train.py --sounds cough-heavy cough-shallow breathing-deep breathing-shal
 | Transformer | 0.79 | 0.65 | 277K |
 | CRNN | 0.73 | 0.51 | 242K |
 
-##  Ses Tipleri
+## Ses Tipleri (Coswara)
 
-| Tip | A�iklama |
+| Tip | Açıklama |
 |-----|----------|
-| `cough-heavy` | G��l� �ks�r�k |
-| `cough-shallow` | Hafif �ks�r�k |
+| `cough-heavy` | Güçlü öksürük |
+| `cough-shallow` | Hafif öksürük |
 | `breathing-deep` | Derin nefes |
-| `breathing-shallow` | Y�zeysel nefes |
+| `breathing-shallow` | Yüzeysel nefes |
 | `vowel-a/e/o` | Sesli harf sesleri |
-| `counting-normal/fast` | Sayi sayma |
+| `counting-normal/fast` | Sayı sayma |
 
-##  Dosya Yapisi
+## Veri Setleri
+
+### Coswara
+- ~2000 kullanıcı
+- 9 farklı ses tipi
+- PCR doğrulamalı etiketler
+
+### Virufy
+- 16 hasta, 121 segmentli öksürük
+- Klinik ortamda toplanmış
+- PCR doğrulamalı etiketler
+
+## Dosya Yapısı
 
 ```
 anomali/
- setup.py               # Otomatik kurulum
- preprocess.py          # �zellik �ikarma
- train.py               # Model egitimi
- requirements.txt       # Bagimliliklar
- Coswara-Data/          # Veri seti (otomatik indirilir)
-    combined_data.csv
-    Extracted_data/
- cached_features/       # �nbellek
-     coswara/
+├── setup.py               # Otomatik kurulum
+├── preprocess.py          # Coswara özellik çıkarma
+├── preprocess_virufy.py   # Virufy özellik çıkarma
+├── train.py               # Model eğitimi
+├── requirements.txt       # Bağımlılıklar
+├── Coswara-Data/          # Coswara veri seti
+│   └── combined_data.csv
+│   └── Extracted_data/
+├── Virufy-Data/           # Virufy veri seti
+│   └── clinical/
+│       └── labels.csv
+│       └── segmented/
+└── cached_features/       # Önbellek
+    ├── coswara/
+    └── virufy/
 ```
 
-##  Sonu�lar
+## Sonuçlar
 
-T�m 9 ses tipi kullanildiginda (234 �zellik):
+Tüm 9 ses tipi kullanıldığında (234 özellik):
 
 ```
 Test Results:
@@ -106,8 +145,8 @@ Confusion Matrix:
 ##  Notlar
 
 - **Veri seti:** ~2000 hasta (680 pozitif, 1400 negatif)
-- **Egitim s�resi:** ~15 saniye (RTX 4070 SUPER)
-- **En iyi yaklasim:** Basit MLP + t�m ses tipleri
+- **Egitim s�resi:** ~15 saniye (RTX 4070 SUPER)
+- **En iyi yaklasim:** Basit MLP + t�m ses tipleri
 
 ---
 

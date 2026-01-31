@@ -1,12 +1,19 @@
 """
-COVID-19 Detection using Coswara Dataset
+COVID-19 Detection using Coswara and Virufy Datasets
 Fast training using pre-extracted audio features.
 
 Usage:
-    python preprocess.py              # Extract features (run once)
+    python preprocess.py              # Extract Coswara features (run once)
+    python preprocess_virufy.py       # Extract Virufy features (run once)
+    
+    # Train and test on Coswara
     python train.py --sounds cough-heavy --epochs 50
-    python train.py --sounds cough-heavy breathing-deep --model mlp
-    python train.py --compare_all     # Compare all models
+    
+    # Train on Coswara, Test on Virufy (cross-dataset evaluation)
+    python train.py --sounds cough-heavy --test_dataset virufy
+    
+    # Compare all models
+    python train.py --compare_all
 """
 
 import os
@@ -28,7 +35,8 @@ from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import StandardScaler
 
 # Parameters
-CACHE_DIR = Path("cached_features/coswara")
+CACHE_DIR_COSWARA = Path("cached_features/coswara")
+CACHE_DIR_VIRUFY = Path("cached_features/virufy")
 
 # Available sound types
 SOUND_TYPES = [
@@ -38,31 +46,35 @@ SOUND_TYPES = [
     'counting-normal', 'counting-fast'
 ]
 
+# Virufy only has cough
+VIRUFY_SOUND_TYPES = ['cough']
 
-def load_cached_data(cache_dir: Path = CACHE_DIR, sound_types: List[str] = None) -> Tuple[np.ndarray, np.ndarray]:
+
+def load_cached_data(cache_dir: Path = CACHE_DIR_COSWARA, sound_types: List[str] = None, 
+                     dataset_name: str = "coswara") -> Tuple[np.ndarray, np.ndarray]:
     """Load cached features for specified sound types."""
     
     if sound_types is None:
-        sound_types = ['cough-heavy']
+        sound_types = ['cough-heavy'] if dataset_name == 'coswara' else ['cough']
     
     # Load index
     index_path = cache_dir / '_index.npz'
     if not index_path.exists():
-        raise FileNotFoundError("Cache not found! Run: python preprocess_coswara.py")
+        raise FileNotFoundError(f"Cache not found at {cache_dir}! Run: python preprocess.py or python preprocess_virufy.py")
     
     index = np.load(index_path, allow_pickle=True)
     user_ids = index['user_ids']
     labels = index['labels']
     available_sounds = index['available_sounds']
     
-    print(f"Loaded index: {len(user_ids)} users")
+    print(f"Loaded {dataset_name} index: {len(user_ids)} samples")
     print(f"Requested sounds: {sound_types}")
     
     # Filter users who have all requested sound types
     features_list = []
     labels_list = []
     
-    for i, user_id in enumerate(tqdm(user_ids, desc="Loading features")):
+    for i, user_id in enumerate(tqdm(user_ids, desc=f"Loading {dataset_name} features")):
         user_sounds = set(available_sounds[i])
         
         # Check if all requested sounds are available
@@ -71,13 +83,20 @@ def load_cached_data(cache_dir: Path = CACHE_DIR, sound_types: List[str] = None)
         
         # Load features
         cache_file = cache_dir / f"{user_id}.npz"
+        if not cache_file.exists():
+            continue
+            
         data = np.load(cache_file)
         
         # Concatenate features from all sound types
         user_features = []
         for sound in sound_types:
-            user_features.append(data[sound])
+            if sound in data.files:
+                user_features.append(data[sound])
         
+        if not user_features:
+            continue
+            
         combined = np.concatenate(user_features)
         features_list.append(combined)
         labels_list.append(labels[i])
@@ -85,12 +104,18 @@ def load_cached_data(cache_dir: Path = CACHE_DIR, sound_types: List[str] = None)
     X = np.array(features_list)
     y = np.array(labels_list)
     
-    print(f"\nLoaded {len(X)} samples")
+    print(f"\nLoaded {len(X)} samples from {dataset_name}")
     print(f"  Feature size: {X.shape[1]} ({len(sound_types)} x 26)")
     print(f"  Positive: {y.sum()}")
     print(f"  Negative: {len(y) - y.sum()}")
     
     return X, y
+
+
+def load_virufy_data(sound_types: List[str] = None) -> Tuple[np.ndarray, np.ndarray]:
+    """Load Virufy cached features (only cough available)."""
+    # Virufy always uses 'cough' regardless of requested sound types
+    return load_cached_data(CACHE_DIR_VIRUFY, ['cough'], dataset_name="virufy")
 
 
 class MLP(nn.Module):
@@ -359,8 +384,21 @@ class FeaturesDataset(Dataset):
 
 
 def train_model(X: np.ndarray, y: np.ndarray, model_name: str = 'mlp', num_sounds: int = 1, 
-                epochs: int = 50, batch_size: int = 32, lr: float = 1e-3):
-    """Train the model with the given features."""
+                epochs: int = 50, batch_size: int = 32, lr: float = 1e-3,
+                X_external_test: np.ndarray = None, y_external_test: np.ndarray = None,
+                external_test_name: str = None):
+    """Train the model with the given features.
+    
+    Args:
+        X, y: Training data
+        model_name: Model architecture to use
+        num_sounds: Number of sound types
+        epochs: Training epochs
+        batch_size: Batch size
+        lr: Learning rate
+        X_external_test, y_external_test: Optional external test set (e.g., Virufy)
+        external_test_name: Name of external test set for display
+    """
     
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
     print(f"\nUsing device: {device}")
@@ -504,6 +542,114 @@ def train_model(X: np.ndarray, y: np.ndarray, model_name: str = 'mlp', num_sound
     print(f"  TN: {cm[0,0]:4d} | FP: {cm[0,1]:4d}")
     print(f"  FN: {cm[1,0]:4d} | TP: {cm[1,1]:4d}")
     
+    results = {
+        'accuracy': test_acc,
+        'precision': test_prec,
+        'recall': test_rec,
+        'f1': test_f1,
+        'auc': test_auc
+    }
+    
+    # === EXTERNAL TEST SET EVALUATION (e.g., Virufy) ===
+    if X_external_test is not None and y_external_test is not None:
+        print(f"\n{'='*50}")
+        print(f"External Test Evaluation: {external_test_name or 'External Dataset'}")
+        print(f"{'='*50}")
+        
+        # Handle feature size mismatch
+        # If external has fewer features (26 for Virufy vs 234 for all Coswara sounds),
+        # we need to use only the first 26 features (cough features)
+        if X_external_test.shape[1] != X.shape[1]:
+            print(f"\nFeature size mismatch: Train={X.shape[1]}, External={X_external_test.shape[1]}")
+            
+            if X_external_test.shape[1] < X.shape[1]:
+                # Train a simpler model for external testing with matching features
+                print("Training a new model with matching feature size for external evaluation...")
+                
+                # Use only first sound's features from training data
+                features_per_sound = 26
+                X_train_reduced = X_train[:, :features_per_sound]
+                X_val_reduced = X_val[:, :features_per_sound]
+                
+                # Re-scale
+                scaler_ext = StandardScaler()
+                X_train_reduced = scaler_ext.fit_transform(X_train_reduced)
+                X_val_reduced = scaler_ext.transform(X_val_reduced)
+                X_ext_scaled = scaler_ext.transform(X_external_test)
+                
+                # Train simple model
+                model_ext = MLP(input_size=features_per_sound).to(device)
+                criterion_ext = nn.BCEWithLogitsLoss()
+                optimizer_ext = optim.AdamW(model_ext.parameters(), lr=lr, weight_decay=1e-4)
+                
+                train_ext_dataset = FeaturesDataset(X_train_reduced, y_train)
+                train_ext_loader = DataLoader(train_ext_dataset, batch_size=batch_size, shuffle=True)
+                
+                # Quick training
+                model_ext.train()
+                for epoch in range(min(30, epochs)):
+                    for features, labels in train_ext_loader:
+                        features = features.to(device)
+                        labels = labels.to(device)
+                        optimizer_ext.zero_grad()
+                        outputs = model_ext(features)
+                        loss = criterion_ext(outputs, labels)
+                        loss.backward()
+                        optimizer_ext.step()
+                
+                model_ext.eval()
+            else:
+                # External has more features, use trained model
+                X_ext_scaled = scaler.transform(X_external_test[:, :X.shape[1]])
+                model_ext = model
+        else:
+            X_ext_scaled = scaler.transform(X_external_test)
+            model_ext = model
+        
+        # Evaluate on external test set
+        ext_dataset = FeaturesDataset(X_ext_scaled, y_external_test)
+        ext_loader = DataLoader(ext_dataset, batch_size=batch_size, shuffle=False)
+        
+        model_ext.eval()
+        ext_probs, ext_labels_list = [], []
+        
+        with torch.no_grad():
+            for features, labels in ext_loader:
+                features = features.to(device)
+                outputs = model_ext(features)
+                probs = torch.sigmoid(outputs)
+                ext_probs.extend(probs.cpu().numpy())
+                ext_labels_list.extend(labels.numpy())
+        
+        ext_preds = [1 if p > 0.5 else 0 for p in ext_probs]
+        
+        ext_acc = accuracy_score(ext_labels_list, ext_preds)
+        ext_prec = precision_score(ext_labels_list, ext_preds, zero_division=0)
+        ext_rec = recall_score(ext_labels_list, ext_preds, zero_division=0)
+        ext_f1 = f1_score(ext_labels_list, ext_preds, zero_division=0)
+        
+        try:
+            ext_auc = roc_auc_score(ext_labels_list, ext_probs)
+        except:
+            ext_auc = 0.5
+        
+        print(f"\n{external_test_name} Results:")
+        print(f"  Samples:   {len(ext_labels_list)} (pos: {sum(ext_labels_list)}, neg: {len(ext_labels_list) - sum(ext_labels_list)})")
+        print(f"  Accuracy:  {ext_acc:.4f}")
+        print(f"  Precision: {ext_prec:.4f}")
+        print(f"  Recall:    {ext_rec:.4f}")
+        print(f"  F1 Score:  {ext_f1:.4f}")
+        print(f"  ROC-AUC:   {ext_auc:.4f}")
+        
+        cm_ext = confusion_matrix(ext_labels_list, ext_preds)
+        print(f"\nConfusion Matrix ({external_test_name}):")
+        print(f"  TN: {cm_ext[0,0]:4d} | FP: {cm_ext[0,1]:4d}")
+        print(f"  FN: {cm_ext[1,0]:4d} | TP: {cm_ext[1,1]:4d}")
+        
+        results['external_accuracy'] = ext_acc
+        results['external_f1'] = ext_f1
+        results['external_auc'] = ext_auc
+    
     # Save model
     os.makedirs('checkpoints', exist_ok=True)
     torch.save({
@@ -514,20 +660,13 @@ def train_model(X: np.ndarray, y: np.ndarray, model_name: str = 'mlp', num_sound
     }, 'checkpoints/coswara_best.pt')
     print("\nModel saved to checkpoints/coswara_best.pt")
     
-    # Return results for comparison
-    return {
-        'accuracy': test_acc,
-        'precision': test_prec,
-        'recall': test_rec,
-        'f1': test_f1,
-        'auc': test_auc
-    }
+    return results
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Train on Coswara cached features')
+    parser = argparse.ArgumentParser(description='Train on COVID-19 cough datasets')
     parser.add_argument('--sounds', type=str, nargs='+', default=['cough-heavy'],
-                        choices=SOUND_TYPES, help='Sound types to use')
+                        choices=SOUND_TYPES, help='Sound types to use from Coswara')
     parser.add_argument('--model', type=str, default='mlp',
                         choices=['mlp', 'wider_mlp', 'cnn1d', 'lstm', 'transformer', 'crnn'],
                         help='Model architecture to use')
@@ -535,14 +674,39 @@ def main():
     parser.add_argument('--batch_size', type=int, default=32)
     parser.add_argument('--lr', type=float, default=1e-3)
     parser.add_argument('--compare_all', action='store_true', help='Compare all models')
+    parser.add_argument('--test_dataset', type=str, choices=['coswara', 'virufy', 'both'], default='coswara',
+                        help='Dataset to use for testing (default: coswara, use virufy for cross-dataset eval)')
+    parser.add_argument('--train_dataset', type=str, choices=['coswara', 'virufy'], default='coswara',
+                        help='Dataset to use for training (default: coswara)')
     
     args = parser.parse_args()
     
+    print("="*60)
+    print("COVID-19 Cough Classification")
+    print("="*60)
+    print(f"Training dataset: {args.train_dataset.upper()}")
+    print(f"Test dataset: {args.test_dataset.upper()}")
     print(f"Sound types: {args.sounds}")
     
-    # Load cached data
-    X, y = load_cached_data(CACHE_DIR, args.sounds)
-    num_sounds = len(args.sounds)
+    # Load training data
+    if args.train_dataset == 'coswara':
+        X, y = load_cached_data(CACHE_DIR_COSWARA, args.sounds, dataset_name="coswara")
+    else:
+        X, y = load_virufy_data()
+    
+    num_sounds = len(args.sounds) if args.train_dataset == 'coswara' else 1
+    
+    # Load external test data if requested
+    X_external, y_external = None, None
+    external_name = None
+    
+    if args.test_dataset == 'virufy' or args.test_dataset == 'both':
+        try:
+            X_external, y_external = load_virufy_data()
+            external_name = "Virufy"
+        except FileNotFoundError as e:
+            print(f"\nWarning: Could not load Virufy data - {e}")
+            print("Run: python setup.py --dataset virufy")
     
     if args.compare_all:
         # Compare all models
@@ -555,21 +719,34 @@ def main():
             print(f"{'='*60}")
             
             result = train_model(X, y, model_name=model_name, num_sounds=num_sounds,
-                                epochs=args.epochs, batch_size=args.batch_size, lr=args.lr)
+                                epochs=args.epochs, batch_size=args.batch_size, lr=args.lr,
+                                X_external_test=X_external, y_external_test=y_external,
+                                external_test_name=external_name)
             results.append((model_name, result))
         
         # Summary
         print(f"\n{'='*60}")
         print("MODEL COMPARISON SUMMARY")
         print(f"{'='*60}")
-        print(f"{'Model':<15} {'AUC':>8} {'F1':>8} {'Accuracy':>10}")
-        print("-" * 45)
-        for name, res in results:
-            print(f"{name:<15} {res['auc']:>8.4f} {res['f1']:>8.4f} {res['accuracy']:>10.4f}")
+        
+        if X_external is not None:
+            print(f"{'Model':<15} {'AUC':>8} {'F1':>8} {'Acc':>8} | {'Ext AUC':>8} {'Ext F1':>8}")
+            print("-" * 70)
+            for name, res in results:
+                ext_auc = res.get('external_auc', 0)
+                ext_f1 = res.get('external_f1', 0)
+                print(f"{name:<15} {res['auc']:>8.4f} {res['f1']:>8.4f} {res['accuracy']:>8.4f} | {ext_auc:>8.4f} {ext_f1:>8.4f}")
+        else:
+            print(f"{'Model':<15} {'AUC':>8} {'F1':>8} {'Accuracy':>10}")
+            print("-" * 45)
+            for name, res in results:
+                print(f"{name:<15} {res['auc']:>8.4f} {res['f1']:>8.4f} {res['accuracy']:>10.4f}")
     else:
         # Train single model
         train_model(X, y, model_name=args.model, num_sounds=num_sounds,
-                   epochs=args.epochs, batch_size=args.batch_size, lr=args.lr)
+                   epochs=args.epochs, batch_size=args.batch_size, lr=args.lr,
+                   X_external_test=X_external, y_external_test=y_external,
+                   external_test_name=external_name)
 
 
 if __name__ == "__main__":

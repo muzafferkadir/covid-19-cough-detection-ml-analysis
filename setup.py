@@ -1,10 +1,12 @@
 """
 COVID-19 Cough Classification - Project Setup
-Downloads Coswara dataset and prepares the environment.
+Downloads Coswara and Virufy datasets and prepares the environment.
 
 Usage:
-    python setup.py              # Full setup
-    python setup.py --skip-clone # Skip git clone if already done
+    python setup.py                    # Full setup (both datasets)
+    python setup.py --skip-clone       # Skip git clone if already done
+    python setup.py --dataset coswara  # Only Coswara
+    python setup.py --dataset virufy   # Only Virufy
 """
 
 import os
@@ -17,7 +19,9 @@ import shutil
 # Paths
 PROJECT_DIR = Path(__file__).parent
 COSWARA_DIR = PROJECT_DIR / "Coswara-Data"
-CACHE_DIR = PROJECT_DIR / "cached_features" / "coswara"
+VIRUFY_DIR = PROJECT_DIR / "Virufy-Data"
+CACHE_DIR_COSWARA = PROJECT_DIR / "cached_features" / "coswara"
+CACHE_DIR_VIRUFY = PROJECT_DIR / "cached_features" / "virufy"
 CHECKPOINTS_DIR = PROJECT_DIR / "checkpoints"
 
 
@@ -120,7 +124,8 @@ def extract_audio_files():
 def create_directories():
     """Create necessary directories."""
     dirs = [
-        CACHE_DIR,
+        CACHE_DIR_COSWARA,
+        CACHE_DIR_VIRUFY,
         CHECKPOINTS_DIR,
         PROJECT_DIR / "results"
     ]
@@ -145,16 +150,61 @@ def check_combined_data():
     return False
 
 
-def run_preprocessing():
-    """Run the preprocessing script."""
+def clone_virufy():
+    """Clone Virufy-Data repository."""
+    if VIRUFY_DIR.exists():
+        print(f"✓ Virufy-Data already exists at {VIRUFY_DIR}")
+        return True
+    
     print("\n" + "="*60)
-    print("Running feature extraction...")
+    print("Downloading Virufy Dataset...")
+    print("="*60)
+    
+    if not check_git():
+        print("ERROR: Git is not installed!")
+        print("Please install Git from https://git-scm.com/")
+        return False
+    
+    # Clone Virufy repository
+    success = run_command(
+        f'git clone --depth 1 https://github.com/virufy/virufy-data.git "{VIRUFY_DIR}"',
+        cwd=PROJECT_DIR
+    )
+    
+    if success:
+        print("✓ Virufy-Data downloaded successfully")
+    else:
+        print("✗ Failed to download Virufy-Data")
+        print("\nManual download:")
+        print("  1. Go to https://github.com/virufy/virufy-data")
+        print("  2. Download as ZIP")
+        print(f"  3. Extract to {VIRUFY_DIR}")
+    
+    return success
+
+
+def check_virufy_data():
+    """Check if Virufy labels.csv exists."""
+    labels_path = VIRUFY_DIR / 'clinical' / 'labels.csv'
+    
+    if labels_path.exists():
+        print(f"✓ Virufy metadata file found: {labels_path}")
+        return True
+    
+    print(f"✗ Virufy metadata file not found: {labels_path}")
+    return False
+
+
+def run_preprocessing():
+    """Run the preprocessing script for Coswara."""
+    print("\n" + "="*60)
+    print("Running Coswara feature extraction...")
     print("="*60)
     
     # Check if cache already exists
-    index_file = CACHE_DIR / "_index.npz"
+    index_file = CACHE_DIR_COSWARA / "_index.npz"
     if index_file.exists():
-        print("✓ Features already extracted (cache exists)")
+        print("✓ Coswara features already extracted (cache exists)")
         response = input("Re-extract features? (y/N): ").strip().lower()
         if response != 'y':
             return True
@@ -162,9 +212,33 @@ def run_preprocessing():
     success = run_command(f'"{sys.executable}" preprocess.py', cwd=PROJECT_DIR)
     
     if success:
-        print("✓ Features extracted successfully")
+        print("✓ Coswara features extracted successfully")
     else:
-        print("✗ Feature extraction failed")
+        print("✗ Coswara feature extraction failed")
+    
+    return success
+
+
+def run_virufy_preprocessing():
+    """Run the preprocessing script for Virufy."""
+    print("\n" + "="*60)
+    print("Running Virufy feature extraction...")
+    print("="*60)
+    
+    # Check if cache already exists
+    index_file = CACHE_DIR_VIRUFY / "_index.npz"
+    if index_file.exists():
+        print("✓ Virufy features already extracted (cache exists)")
+        response = input("Re-extract features? (y/N): ").strip().lower()
+        if response != 'y':
+            return True
+    
+    success = run_command(f'"{sys.executable}" preprocess_virufy.py', cwd=PROJECT_DIR)
+    
+    if success:
+        print("✓ Virufy features extracted successfully")
+    else:
+        print("✗ Virufy feature extraction failed")
     
     return success
 
@@ -177,22 +251,29 @@ def print_summary():
     
     print("\nProject structure:")
     print(f"  {PROJECT_DIR}/")
-    print(f"  ├── preprocess.py      # Feature extraction")
-    print(f"  ├── train.py           # Model training")
-    print(f"  ├── Coswara-Data/      # Dataset")
-    print(f"  └── cached_features/   # Extracted features")
+    print(f"  ├── preprocess.py         # Coswara feature extraction")
+    print(f"  ├── preprocess_virufy.py  # Virufy feature extraction")
+    print(f"  ├── train.py              # Model training")
+    print(f"  ├── Coswara-Data/         # Coswara dataset")
+    print(f"  ├── Virufy-Data/          # Virufy dataset")
+    print(f"  └── cached_features/      # Extracted features")
+    print(f"      ├── coswara/")
+    print(f"      └── virufy/")
     
     print("\nNext steps:")
     print("  1. Activate virtual environment:")
     print("     .\\venv\\Scripts\\Activate.ps1")
     print()
-    print("  2. Train a model:")
+    print("  2. Train on Coswara:")
     print("     python train.py --sounds cough-heavy --epochs 50")
     print()
-    print("  3. Train with all sounds (best results):")
+    print("  3. Train on Coswara, Test on Virufy (cross-dataset):")
+    print("     python train.py --sounds cough-heavy --test_dataset virufy")
+    print()
+    print("  4. Train with all sounds (best results):")
     print("     python train.py --sounds cough-heavy cough-shallow breathing-deep breathing-shallow vowel-a vowel-e vowel-o counting-normal counting-fast")
     print()
-    print("  4. Compare all models:")
+    print("  5. Compare all models:")
     print("     python train.py --compare_all --sounds cough-heavy breathing-deep")
 
 
@@ -200,9 +281,11 @@ def main():
     import argparse
     
     parser = argparse.ArgumentParser(description='Setup COVID-19 Cough Classification Project')
-    parser.add_argument('--skip-clone', action='store_true', help='Skip cloning Coswara-Data')
+    parser.add_argument('--skip-clone', action='store_true', help='Skip cloning datasets')
     parser.add_argument('--skip-extract', action='store_true', help='Skip extracting audio files')
     parser.add_argument('--skip-preprocess', action='store_true', help='Skip feature extraction')
+    parser.add_argument('--dataset', type=str, choices=['coswara', 'virufy', 'all'], default='all',
+                        help='Which dataset to setup (default: all)')
     
     args = parser.parse_args()
     
@@ -213,25 +296,48 @@ def main():
     # Create directories
     create_directories()
     
-    # Clone Coswara-Data
-    if not args.skip_clone:
-        if not clone_coswara():
-            print("\n⚠ Setup incomplete. Please download Coswara-Data manually.")
-            return
+    setup_coswara = args.dataset in ['coswara', 'all']
+    setup_virufy = args.dataset in ['virufy', 'all']
     
-    # Check metadata
-    if not check_combined_data():
-        return
+    # === COSWARA SETUP ===
+    if setup_coswara:
+        print("\n" + "="*60)
+        print("COSWARA DATASET SETUP")
+        print("="*60)
+        
+        # Clone Coswara-Data
+        if not args.skip_clone:
+            if not clone_coswara():
+                print("\n⚠ Coswara setup incomplete. Please download Coswara-Data manually.")
+        
+        # Check metadata
+        if COSWARA_DIR.exists():
+            if check_combined_data():
+                # Extract audio files
+                if not args.skip_extract:
+                    extract_audio_files()
+                
+                # Run preprocessing
+                if not args.skip_preprocess:
+                    run_preprocessing()
     
-    # Extract audio files
-    if not args.skip_extract:
-        if not extract_audio_files():
-            print("\n⚠ Could not extract audio files.")
-            return
-    
-    # Run preprocessing
-    if not args.skip_preprocess:
-        run_preprocessing()
+    # === VIRUFY SETUP ===
+    if setup_virufy:
+        print("\n" + "="*60)
+        print("VIRUFY DATASET SETUP")
+        print("="*60)
+        
+        # Clone Virufy-Data
+        if not args.skip_clone:
+            if not clone_virufy():
+                print("\n⚠ Virufy setup incomplete. Please download Virufy-Data manually.")
+        
+        # Check metadata and run preprocessing
+        if VIRUFY_DIR.exists():
+            if check_virufy_data():
+                # Run preprocessing
+                if not args.skip_preprocess:
+                    run_virufy_preprocessing()
     
     # Print summary
     print_summary()
