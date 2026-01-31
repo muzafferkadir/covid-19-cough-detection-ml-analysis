@@ -4,26 +4,23 @@ Compare different models and generate comprehensive evaluation reports.
 """
 
 import os
-import json
 import argparse
 import numpy as np
 import pandas as pd
-from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, Tuple
 from datetime import datetime
 
 import torch
 from torch.utils.data import DataLoader
 from sklearn.metrics import (
     accuracy_score, precision_score, recall_score, f1_score,
-    roc_auc_score, confusion_matrix, classification_report,
-    roc_curve, precision_recall_curve, auc
+    roc_auc_score, confusion_matrix, roc_curve, precision_recall_curve, auc
 )
 import matplotlib.pyplot as plt
 import seaborn as sns
 
 from data_loader import load_dataset, prepare_dataset
-from train import CoughDataset, SAMPLE_RATE, DURATION, BATCH_SIZE
+from train import CoughDataset, BATCH_SIZE
 from models import get_model
 
 

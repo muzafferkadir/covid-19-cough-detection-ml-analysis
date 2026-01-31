@@ -7,10 +7,9 @@ import os
 import argparse
 import json
 import numpy as np
-import pandas as pd
 from pathlib import Path
 from datetime import datetime
-from typing import Optional, Dict, List, Tuple
+from typing import List
 
 import torch
 import torch.nn as nn
@@ -18,12 +17,10 @@ import torch.optim as optim
 from torch.utils.data import Dataset, DataLoader, WeightedRandomSampler
 from sklearn.metrics import (
     accuracy_score, precision_score, recall_score, f1_score,
-    roc_auc_score, confusion_matrix
+    roc_auc_score
 )
 from sklearn.model_selection import train_test_split
 from tqdm import tqdm
-import matplotlib.pyplot as plt
-import seaborn as sns
 
 from models import get_model, count_parameters
 
@@ -118,34 +115,6 @@ def load_cached_data(feature_type: str = 'mel', test_size: float = 0.15, val_siz
     print(f"  Positive class weight: {pos_weight:.2f}")
     
     return train_files, val_files, test_files, train_labels, pos_weight
-
-class FocalLoss(nn.Module):
-    """Focal Loss for handling extreme class imbalance.
-    
-    Down-weights easy examples and focuses on hard, misclassified ones.
-    FL(p) = -alpha * (1-p)^gamma * log(p)  for positive class
-    """
-    def __init__(self, alpha=0.25, gamma=2.0, pos_weight=1.0):
-        super().__init__()
-        self.alpha = alpha
-        self.gamma = gamma
-        self.pos_weight = pos_weight
-    
-    def forward(self, inputs, targets):
-        # Clamp to prevent log(0)
-        inputs = torch.clamp(inputs, 1e-7, 1 - 1e-7)
-        
-        # Binary cross entropy components
-        bce_pos = -targets * torch.log(inputs)
-        bce_neg = -(1 - targets) * torch.log(1 - inputs)
-        
-        # Focal weights: (1-p)^gamma for positives, p^gamma for negatives
-        focal_pos = ((1 - inputs) ** self.gamma) * bce_pos * self.pos_weight
-        focal_neg = (inputs ** self.gamma) * bce_neg
-        
-        # Apply alpha balancing
-        loss = self.alpha * focal_pos + (1 - self.alpha) * focal_neg
-        return loss.mean()
 
 
 class Trainer:
@@ -310,17 +279,28 @@ def main():
     )
     print(f"  Using WeightedRandomSampler for balanced training")
     
-    # DataLoaders (fast because data is already processed!)
-    # Note: shuffle=False when using sampler
-    # On Windows, num_workers>0 can cause slow startup due to spawn method
-    # Use persistent_workers to avoid respawning workers each epoch
-    num_workers = 0 if os.name == 'nt' else 4  # Windows uses 0 workers (faster for small batches)
-    train_loader = DataLoader(train_dataset, batch_size=args.batch_size, sampler=sampler, 
-                              num_workers=num_workers, pin_memory=(device=='cuda'))
-    val_loader = DataLoader(val_dataset, batch_size=args.batch_size, shuffle=False, 
-                            num_workers=num_workers, pin_memory=(device=='cuda'))
-    test_loader = DataLoader(test_dataset, batch_size=args.batch_size, shuffle=False, 
-                             num_workers=num_workers, pin_memory=(device=='cuda'))
+    # DataLoaders with persistent workers for speed
+    # persistent_workers=True keeps workers alive between epochs (no respawn overhead)
+    num_workers = 4
+    use_persistent = num_workers > 0
+    pin_memory = device == 'cuda'
+    
+    train_loader = DataLoader(
+        train_dataset, batch_size=args.batch_size, sampler=sampler,
+        num_workers=num_workers, pin_memory=pin_memory,
+        persistent_workers=use_persistent, prefetch_factor=2 if num_workers > 0 else None
+    )
+    val_loader = DataLoader(
+        val_dataset, batch_size=args.batch_size, shuffle=False,
+        num_workers=num_workers, pin_memory=pin_memory,
+        persistent_workers=use_persistent, prefetch_factor=2 if num_workers > 0 else None
+    )
+    test_loader = DataLoader(
+        test_dataset, batch_size=args.batch_size, shuffle=False,
+        num_workers=num_workers, pin_memory=pin_memory,
+        persistent_workers=use_persistent, prefetch_factor=2 if num_workers > 0 else None
+    )
+    print(f"  DataLoader: {num_workers} workers, persistent={use_persistent}")
     
     # Model
     print(f"\nInitializing {args.model.upper()} model...")
@@ -337,7 +317,7 @@ def main():
     print("Final Test Evaluation")
     print("="*50)
     
-    checkpoint = torch.load(os.path.join(save_dir, 'best_model.pt'))
+    checkpoint = torch.load(os.path.join(save_dir, 'best_model.pt'), weights_only=True)
     model.load_state_dict(checkpoint['model_state_dict'])
     test_metrics = trainer.evaluate(test_loader)
     

@@ -3,12 +3,11 @@ COVID-19 Cough Classification - Data Loader Module
 Loads and processes the COUGHVID dataset for COVID-19 detection from cough sounds.
 """
 
-import os
 import json
 import pandas as pd
 import numpy as np
 from pathlib import Path
-from typing import Tuple, Optional, List
+from typing import Tuple, Optional
 from tqdm import tqdm
 import librosa
 from sklearn.model_selection import train_test_split

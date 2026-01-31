@@ -6,7 +6,6 @@ Implements CNN, 1D-CNN, CRNN, and ResNet-50 architectures for cough audio classi
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from typing import Tuple
 import torchvision.models as models
 
 

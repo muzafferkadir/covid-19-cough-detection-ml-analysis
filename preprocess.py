@@ -3,9 +3,7 @@ COVID-19 Cough Classification - Feature Pre-processing Script
 Extract all features once and save to disk for faster training.
 """
 
-import os
 import numpy as np
-import pandas as pd
 from pathlib import Path
 from tqdm import tqdm
 import argparse
@@ -13,7 +11,7 @@ import warnings
 
 warnings.filterwarnings('ignore')
 
-from data_loader import load_dataset, prepare_dataset, DATASET_PATH
+from data_loader import load_dataset
 from feature_extraction import audio_to_tensor, SAMPLE_RATE, DURATION
 
 # Output directory for cached features

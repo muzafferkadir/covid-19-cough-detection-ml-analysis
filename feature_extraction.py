@@ -11,7 +11,6 @@ from typing import Dict, Optional, Tuple, List
 import torch
 import pywt
 import noisereduce as nr
-from scipy import signal
 from multiprocessing import Pool, cpu_count
 from pathlib import Path
 from tqdm import tqdm
