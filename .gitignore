@@ -74,3 +74,6 @@ temp/
 # System
 Thumbs.db
 desktop.ini
+
+# Others
+resources/

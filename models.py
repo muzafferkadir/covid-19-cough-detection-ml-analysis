@@ -365,7 +365,12 @@ def get_model(
     """
     # Handle ResNet separately due to different constructor
     if model_name == 'resnet50':
-        model = ResNet50COVID(num_classes=num_classes, pretrained=pretrained)
+        model = ResNet50COVID(
+            num_classes=num_classes, 
+            pretrained=pretrained,
+            freeze_backbone=True,  # Freeze early layers for better transfer learning
+            dropout=0.5
+        )
         model = model.to(device)
         return model
     
