@@ -1,17 +1,16 @@
 """
 COVID-19 Detection - Feature Extraction from Coswara Dataset
-Extracts 26-dimensional audio features and caches them for fast training.
+Extracts 26-dimensional audio features with preprocessing.
 
 Usage:
-    python preprocess.py                        # Raw features (default)
-    python preprocess.py --clean                # With audio preprocessing
+    python preprocess.py                        # Extract features
     python preprocess.py --data_dir path/to/data
     
 Features extracted (26 per sound):
     - Chroma, RMS, Spectral Centroid, Bandwidth, Rolloff, ZCR
     - 20 MFCCs
     
-Audio Preprocessing (--clean):
+Audio Preprocessing (always applied):
     Trim silence, bandpass filter, spectral noise reduction, normalize
 """
 
@@ -27,8 +26,7 @@ import argparse
 SAMPLE_RATE = 22050
 DURATION = 5.0
 COSWARA_DIR = Path("Coswara-Data")
-CACHE_DIR = Path("cached_features/coswara")
-CACHE_DIR_CLEAN = Path("cached_features/coswara_clean")
+CACHE_DIR = Path("cached_features/coswara_clean")
 
 # All available sound types in Coswara
 SOUND_TYPES = [
@@ -68,33 +66,35 @@ def extract_summary_features(y: np.ndarray, sr: int = SAMPLE_RATE) -> np.ndarray
     return np.array(features, dtype=np.float32)
 
 
-def preprocess_coswara(data_dir: Path = COSWARA_DIR, cache_dir: Path = CACHE_DIR, 
-                       use_clean: bool = False):
+
+
+def preprocess_coswara(data_dir: Path = COSWARA_DIR, cache_dir: Path = CACHE_DIR):
     """Extract features from all Coswara audio files and cache them.
     
     Args:
         data_dir: Path to Coswara-Data folder
         cache_dir: Path to cache directory
-        use_clean: If True, apply audio preprocessing (noise reduction, normalization, etc.)
     """
     
-    # Import audio preprocessor if needed
+    feature_extractor = extract_summary_features
+    
+    print(f"Feature extraction: 26 dim")
+    
+    # Import audio preprocessor
     audio_preprocessor = None
-    if use_clean:
-        try:
-            from audio_utils import AudioPreprocessor
-            
-            audio_preprocessor = AudioPreprocessor(
-                target_sr=SAMPLE_RATE,
-                target_duration=DURATION,
-                trim_silence=True,
-                normalize=True,
-                reduce_noise=True
-            )
-            print("Audio preprocessing ENABLED (noise reduction, normalization, trimming)")
-        except ImportError:
-            print("WARNING: audio_utils.py not found, using raw audio")
-            use_clean = False
+    try:
+        from audio_utils import AudioPreprocessor
+        
+        audio_preprocessor = AudioPreprocessor(
+            target_sr=SAMPLE_RATE,
+            target_duration=DURATION,
+            trim_silence=True,
+            normalize=True,
+            reduce_noise=True
+        )
+        print("Audio preprocessing: noise reduction, normalization, trimming")
+    except ImportError:
+        print("WARNING: audio_utils.py not found, using raw audio")
     
     cache_dir.mkdir(parents=True, exist_ok=True)
     
@@ -165,7 +165,7 @@ def preprocess_coswara(data_dir: Path = COSWARA_DIR, cache_dir: Path = CACHE_DIR
                         # If preprocessing fails, use raw audio
                         pass
                 
-                features = extract_summary_features(y, sr)
+                features = feature_extractor(y, sr)
                 user_features[sound_type] = features
                 
             except Exception as e:
@@ -243,23 +243,11 @@ def create_index(cache_dir: Path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description='Preprocess Coswara dataset')
     parser.add_argument('--data_dir', type=str, default='Coswara-Data')
-    parser.add_argument('--cache_dir', type=str, default=None,
-                        help='Cache directory (default: auto-select based on mode)')
-    parser.add_argument('--clean', action='store_true',
-                        help='Apply audio preprocessing (noise reduction, normalization, trimming)')
+    parser.add_argument('--cache_dir', type=str, default=None)
     
     args = parser.parse_args()
     
-    # Determine cache directory
-    if args.cache_dir:
-        cache_dir = Path(args.cache_dir)
-    elif args.clean:
-        cache_dir = CACHE_DIR_CLEAN
-    else:
-        cache_dir = CACHE_DIR
+    cache_dir = Path(args.cache_dir) if args.cache_dir else CACHE_DIR
     
-    mode = "CLEAN" if args.clean else "RAW"
     print(f"Cache directory: {cache_dir}")
-    print(f"Audio preprocessing: {mode}")
-    
-    preprocess_coswara(Path(args.data_dir), cache_dir, use_clean=args.clean)
+    preprocess_coswara(Path(args.data_dir), cache_dir)

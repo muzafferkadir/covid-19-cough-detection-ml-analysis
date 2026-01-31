@@ -20,8 +20,8 @@ import shutil
 PROJECT_DIR = Path(__file__).parent
 COSWARA_DIR = PROJECT_DIR / "Coswara-Data"
 VIRUFY_DIR = PROJECT_DIR / "Virufy-Data"
-CACHE_DIR_COSWARA = PROJECT_DIR / "cached_features" / "coswara"
-CACHE_DIR_VIRUFY = PROJECT_DIR / "cached_features" / "virufy"
+CACHE_DIR_COSWARA = PROJECT_DIR / "cached_features" / "coswara_clean"
+CACHE_DIR_VIRUFY = PROJECT_DIR / "cached_features" / "virufy_clean"
 CHECKPOINTS_DIR = PROJECT_DIR / "checkpoints"
 
 
@@ -257,24 +257,11 @@ def print_summary():
     print(f"  ├── Coswara-Data/         # Coswara dataset")
     print(f"  ├── Virufy-Data/          # Virufy dataset")
     print(f"  └── cached_features/      # Extracted features")
-    print(f"      ├── coswara/")
-    print(f"      └── virufy/")
     
-    print("\nNext steps:")
-    print("  1. Activate virtual environment:")
-    print("     .\\venv\\Scripts\\Activate.ps1")
-    print()
-    print("  2. Train on Coswara:")
-    print("     python train.py --sounds cough-heavy --epochs 50")
-    print()
-    print("  3. Train on Coswara, Test on Virufy (cross-dataset):")
-    print("     python train.py --sounds cough-heavy --test_dataset virufy")
-    print()
-    print("  4. Train with all sounds (best results):")
-    print("     python train.py --sounds cough-heavy cough-shallow breathing-deep breathing-shallow vowel-a vowel-e vowel-o counting-normal counting-fast")
-    print()
-    print("  5. Compare all models:")
-    print("     python train.py --compare_all --sounds cough-heavy breathing-deep")
+    print("\nUsage:")
+    print("  python train.py                   # Train wider_mlp (default)")
+    print("  python train.py --compare_all    # Compare all models")
+    print("  python train.py --model lstm     # Use specific model")
 
 
 def main():

@@ -3,17 +3,10 @@ COVID-19 Detection using Coswara and Virufy Datasets
 Fast training using pre-extracted audio features.
 
 Usage:
-    python preprocess.py              # Extract Coswara features (run once)
-    python preprocess_virufy.py       # Extract Virufy features (run once)
-    
-    # Train and test on Coswara
-    python train.py --sounds cough-heavy --epochs 50
-    
-    # Train on Coswara, Test on Virufy (cross-dataset evaluation)
-    python train.py --sounds cough-heavy --test_dataset virufy
-    
-    # Compare all models
-    python train.py --compare_all
+    python train.py                   # Train wider_mlp, test on Virufy
+    python train.py --compare_all     # Compare all models
+    python train.py --model lstm      # Use specific model
+    python train.py --epochs 100      # More epochs
 """
 
 import os
@@ -47,10 +40,8 @@ def set_seed(seed: int = 42):
 
 
 # Parameters
-CACHE_DIR_COSWARA = Path("cached_features/coswara")
-CACHE_DIR_COSWARA_CLEAN = Path("cached_features/coswara_clean")
-CACHE_DIR_VIRUFY = Path("cached_features/virufy")
-CACHE_DIR_VIRUFY_CLEAN = Path("cached_features/virufy_clean")
+CACHE_DIR_COSWARA = Path("cached_features/coswara_clean")
+CACHE_DIR_VIRUFY = Path("cached_features/virufy_clean")
 
 # Available sound types
 SOUND_TYPES = [
@@ -118,8 +109,9 @@ def load_cached_data(cache_dir: Path = CACHE_DIR_COSWARA, sound_types: List[str]
     X = np.array(features_list)
     y = np.array(labels_list)
     
+    features_per_sound = X.shape[1] // len(sound_types)
     print(f"\nLoaded {len(X)} samples from {dataset_name}")
-    print(f"  Feature size: {X.shape[1]} ({len(sound_types)} x 26)")
+    print(f"  Feature size: {X.shape[1]} ({len(sound_types)} x {features_per_sound})")
     print(f"  Positive: {y.sum()}")
     print(f"  Negative: {len(y) - y.sum()}")
     
@@ -678,72 +670,39 @@ def train_model(X: np.ndarray, y: np.ndarray, model_name: str = 'mlp', num_sound
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Train on COVID-19 cough datasets')
-    parser.add_argument('--sounds', type=str, nargs='+', default=['cough-heavy'],
-                        choices=SOUND_TYPES, help='Sound types to use from Coswara')
-    parser.add_argument('--model', type=str, default='mlp',
+    parser = argparse.ArgumentParser(description='Train COVID-19 cough detection models')
+    parser.add_argument('--model', type=str, default='wider_mlp',
                         choices=['mlp', 'wider_mlp', 'cnn1d', 'lstm', 'transformer', 'crnn'],
-                        help='Model architecture to use')
+                        help='Model architecture (default: wider_mlp)')
     parser.add_argument('--epochs', type=int, default=50)
     parser.add_argument('--batch_size', type=int, default=32)
     parser.add_argument('--lr', type=float, default=1e-3)
     parser.add_argument('--compare_all', action='store_true', help='Compare all models')
-    parser.add_argument('--test_dataset', type=str, choices=['coswara', 'virufy', 'both'], default='coswara',
-                        help='Dataset to use for testing (default: coswara, use virufy for cross-dataset eval)')
-    parser.add_argument('--train_dataset', type=str, choices=['coswara', 'virufy'], default='coswara',
-                        help='Dataset to use for training (default: coswara)')
-    parser.add_argument('--use_clean', action='store_true',
-                        help='Use preprocessed (cleaned) audio features instead of raw')
-    parser.add_argument('--seed', type=int, default=42, help='Random seed for reproducibility')
+    parser.add_argument('--seed', type=int, default=42, help='Random seed')
+    parser.add_argument('--sounds', type=str, nargs='+', default=['cough-heavy'],
+                        choices=SOUND_TYPES, help='Sound types to use from Coswara')
     
     args = parser.parse_args()
-    
-    # Set random seed for reproducibility
     set_seed(args.seed)
-    
-    # Determine preprocessing mode
-    if args.use_clean:
-        preprocess_mode = "CLEAN"
-    else:
-        preprocess_mode = "RAW"
     
     print("="*60)
     print("COVID-19 Cough Classification")
     print("="*60)
-    print(f"Training dataset: {args.train_dataset.upper()}")
-    print(f"Test dataset: {args.test_dataset.upper()}")
+    print(f"Model: {args.model.upper()}")
     print(f"Sound types: {args.sounds}")
-    print(f"Audio preprocessing: {preprocess_mode}")
     
-    # Determine cache directories based on preprocessing mode
-    if args.use_clean:
-        coswara_cache = CACHE_DIR_COSWARA_CLEAN
-        virufy_cache = CACHE_DIR_VIRUFY_CLEAN
-    else:
-        coswara_cache = CACHE_DIR_COSWARA
-        virufy_cache = CACHE_DIR_VIRUFY
+    # Load training data (Coswara)
+    X, y = load_cached_data(CACHE_DIR_COSWARA, args.sounds, dataset_name="coswara")
+    num_sounds = len(args.sounds)
     
-    # Load training data
-    if args.train_dataset == 'coswara':
-        X, y = load_cached_data(coswara_cache, args.sounds, dataset_name="coswara")
-    else:
-        X, y = load_cached_data(virufy_cache, ['cough'], dataset_name="virufy")
-    
-    num_sounds = len(args.sounds) if args.train_dataset == 'coswara' else 1
-    
-    # Load external test data if requested
+    # Load Virufy test data
     X_external, y_external = None, None
-    external_name = None
-    
-    if args.test_dataset == 'virufy' or args.test_dataset == 'both':
-        try:
-            X_external, y_external = load_cached_data(virufy_cache, ['cough'], dataset_name="virufy")
-            external_name = f"Virufy ({preprocess_mode.lower()})"
-        except FileNotFoundError as e:
-            print(f"\nWarning: Could not load Virufy data - {e}")
-            print("Run: python setup.py --dataset virufy")
-            if args.use_clean:
-                print("For clean features: python preprocess_virufy.py --clean")
+    external_name = "Virufy"
+    try:
+        X_external, y_external = load_cached_data(CACHE_DIR_VIRUFY, ['cough'], dataset_name="virufy")
+    except FileNotFoundError as e:
+        print(f"\nWarning: Could not load Virufy data - {e}")
+        print("Run: python preprocess_virufy.py")
     
     if args.compare_all:
         # Compare all models
