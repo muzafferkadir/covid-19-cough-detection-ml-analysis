@@ -15,7 +15,8 @@ Dataset structure:
             └── neg/  (COVID negative coughs)
 
 Usage:
-    python preprocess_virufy.py                    # Default: Virufy-Data folder
+    python preprocess_virufy.py                 # Raw features (default)
+    python preprocess_virufy.py --clean         # With audio preprocessing
     python preprocess_virufy.py --data_dir path/to/data
 """
 
@@ -32,6 +33,7 @@ SAMPLE_RATE = 22050
 DURATION = 5.0
 VIRUFY_DIR = Path("Virufy-Data")
 CACHE_DIR = Path("cached_features/virufy")
+CACHE_DIR_CLEAN = Path("cached_features/virufy_clean")
 
 
 def get_label(pcr_result: str) -> Optional[int]:
@@ -84,13 +86,37 @@ def find_audio_files(data_dir: Path) -> list:
     return audio_files
 
 
-def preprocess_virufy(data_dir: Path = VIRUFY_DIR, cache_dir: Path = CACHE_DIR):
+def preprocess_virufy(data_dir: Path = VIRUFY_DIR, cache_dir: Path = CACHE_DIR, 
+                      use_clean: bool = False):
     """Extract features from all Virufy audio files and cache them.
     
     Virufy segmented structure:
         clinical/segmented/pos/*.mp3  -> label 1
         clinical/segmented/neg/*.mp3  -> label 0
+        
+    Args:
+        data_dir: Path to Virufy-Data folder
+        cache_dir: Path to cache directory
+        use_clean: If True, apply audio preprocessing (noise reduction, normalization, etc.)
     """
+    
+    # Import audio preprocessor if needed
+    audio_preprocessor = None
+    if use_clean:
+        try:
+            from audio_utils import AudioPreprocessor
+            
+            audio_preprocessor = AudioPreprocessor(
+                target_sr=SAMPLE_RATE,
+                target_duration=DURATION,
+                trim_silence=True,
+                normalize=True,
+                reduce_noise=True
+            )
+            print("Audio preprocessing ENABLED (noise reduction, normalization, trimming)")
+        except ImportError:
+            print("WARNING: audio_utils.py not found, using raw audio")
+            use_clean = False
     
     cache_dir.mkdir(parents=True, exist_ok=True)
     
@@ -156,6 +182,10 @@ def preprocess_virufy(data_dir: Path = VIRUFY_DIR, cache_dir: Path = CACHE_DIR):
             if len(y) < sr * 0.1:  # Skip very short audio (< 0.1 sec)
                 skipped += 1
                 continue
+            
+            # Apply audio preprocessing if enabled
+            if audio_preprocessor is not None:
+                y = audio_preprocessor.process(y, sr)
             
             features = extract_summary_features(y, sr)
             
@@ -224,8 +254,23 @@ def create_index(cache_dir: Path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description='Preprocess Virufy dataset')
     parser.add_argument('--data_dir', type=str, default='Virufy-Data')
-    parser.add_argument('--cache_dir', type=str, default='cached_features/virufy')
+    parser.add_argument('--cache_dir', type=str, default=None,
+                        help='Cache directory (default: auto-select based on mode)')
+    parser.add_argument('--clean', action='store_true',
+                        help='Apply audio preprocessing (noise reduction, normalization, trimming)')
     
     args = parser.parse_args()
     
-    preprocess_virufy(Path(args.data_dir), Path(args.cache_dir))
+    # Determine cache directory
+    if args.cache_dir:
+        cache_dir = Path(args.cache_dir)
+    elif args.clean:
+        cache_dir = CACHE_DIR_CLEAN
+    else:
+        cache_dir = CACHE_DIR
+    
+    mode = "CLEAN" if args.clean else "RAW"
+    print(f"Cache directory: {cache_dir}")
+    print(f"Audio preprocessing: {mode}")
+    
+    preprocess_virufy(Path(args.data_dir), cache_dir, use_clean=args.clean)

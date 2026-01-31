@@ -22,6 +22,7 @@ import numpy as np
 from pathlib import Path
 from typing import List, Tuple
 from tqdm import tqdm
+import random
 
 import torch
 import torch.nn as nn
@@ -34,9 +35,22 @@ from sklearn.metrics import (
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import StandardScaler
 
+
+def set_seed(seed: int = 42):
+    """Set random seed for reproducibility."""
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
+
+
 # Parameters
 CACHE_DIR_COSWARA = Path("cached_features/coswara")
+CACHE_DIR_COSWARA_CLEAN = Path("cached_features/coswara_clean")
 CACHE_DIR_VIRUFY = Path("cached_features/virufy")
+CACHE_DIR_VIRUFY_CLEAN = Path("cached_features/virufy_clean")
 
 # Available sound types
 SOUND_TYPES = [
@@ -678,8 +692,20 @@ def main():
                         help='Dataset to use for testing (default: coswara, use virufy for cross-dataset eval)')
     parser.add_argument('--train_dataset', type=str, choices=['coswara', 'virufy'], default='coswara',
                         help='Dataset to use for training (default: coswara)')
+    parser.add_argument('--use_clean', action='store_true',
+                        help='Use preprocessed (cleaned) audio features instead of raw')
+    parser.add_argument('--seed', type=int, default=42, help='Random seed for reproducibility')
     
     args = parser.parse_args()
+    
+    # Set random seed for reproducibility
+    set_seed(args.seed)
+    
+    # Determine preprocessing mode
+    if args.use_clean:
+        preprocess_mode = "CLEAN"
+    else:
+        preprocess_mode = "RAW"
     
     print("="*60)
     print("COVID-19 Cough Classification")
@@ -687,12 +713,21 @@ def main():
     print(f"Training dataset: {args.train_dataset.upper()}")
     print(f"Test dataset: {args.test_dataset.upper()}")
     print(f"Sound types: {args.sounds}")
+    print(f"Audio preprocessing: {preprocess_mode}")
+    
+    # Determine cache directories based on preprocessing mode
+    if args.use_clean:
+        coswara_cache = CACHE_DIR_COSWARA_CLEAN
+        virufy_cache = CACHE_DIR_VIRUFY_CLEAN
+    else:
+        coswara_cache = CACHE_DIR_COSWARA
+        virufy_cache = CACHE_DIR_VIRUFY
     
     # Load training data
     if args.train_dataset == 'coswara':
-        X, y = load_cached_data(CACHE_DIR_COSWARA, args.sounds, dataset_name="coswara")
+        X, y = load_cached_data(coswara_cache, args.sounds, dataset_name="coswara")
     else:
-        X, y = load_virufy_data()
+        X, y = load_cached_data(virufy_cache, ['cough'], dataset_name="virufy")
     
     num_sounds = len(args.sounds) if args.train_dataset == 'coswara' else 1
     
@@ -702,11 +737,13 @@ def main():
     
     if args.test_dataset == 'virufy' or args.test_dataset == 'both':
         try:
-            X_external, y_external = load_virufy_data()
-            external_name = "Virufy"
+            X_external, y_external = load_cached_data(virufy_cache, ['cough'], dataset_name="virufy")
+            external_name = f"Virufy ({preprocess_mode.lower()})"
         except FileNotFoundError as e:
             print(f"\nWarning: Could not load Virufy data - {e}")
             print("Run: python setup.py --dataset virufy")
+            if args.use_clean:
+                print("For clean features: python preprocess_virufy.py --clean")
     
     if args.compare_all:
         # Compare all models
@@ -714,6 +751,9 @@ def main():
         results = []
         
         for model_name in models:
+            # Reset seed for each model for fair comparison
+            set_seed(args.seed)
+            
             print(f"\n{'='*60}")
             print(f"Training: {model_name.upper()}")
             print(f"{'='*60}")
