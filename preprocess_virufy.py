@@ -47,6 +47,8 @@ FEATURE_SETS = {
     'contrast': {'dim': 32, 'cache_suffix': 'contrast'},
     'full':     {'dim': 33, 'cache_suffix': 'full'},
     'delta':    {'dim': 45, 'cache_suffix': 'delta'},
+    'delta_plus': {'dim': 47, 'cache_suffix': 'delta_plus'},  # delta + kurtosis/skewness
+    'enhanced': {'dim': 54, 'cache_suffix': 'enhanced'},  # Gemini recommended
 }
 
 
@@ -155,6 +157,90 @@ def extract_delta_features(y: np.ndarray, sr: int = SAMPLE_RATE) -> np.ndarray:
     return np.array(features, dtype=np.float32)
 
 
+def extract_delta_plus_features(y: np.ndarray, sr: int = SAMPLE_RATE) -> np.ndarray:
+    """Extract 47 features: delta + kurtosis/skewness.
+    
+    This keeps the winning delta configuration (20 MFCCs + 20 deltas)
+    and adds kurtosis/skewness for impulsive cough detection.
+    """
+    from scipy.stats import kurtosis, skew
+    
+    rmse = np.mean(librosa.feature.rms(y=y))
+    spectral_centroid = np.mean(librosa.feature.spectral_centroid(y=y, sr=sr))
+    spectral_bandwidth = np.mean(librosa.feature.spectral_bandwidth(y=y, sr=sr))
+    rolloff = np.mean(librosa.feature.spectral_rolloff(y=y, sr=sr))
+    zcr = np.mean(librosa.feature.zero_crossing_rate(y))
+    mfcc = librosa.feature.mfcc(y=y, sr=sr, n_mfcc=20)
+    mfcc_means = [np.mean(c) for c in mfcc]
+    mfcc_delta = librosa.feature.delta(mfcc)
+    mfcc_delta_means = [np.mean(d) for d in mfcc_delta]
+    
+    # Statistical moments for impulsive sound detection (2)
+    audio_kurtosis = kurtosis(y)
+    audio_skewness = skew(y)
+    if np.isnan(audio_kurtosis):
+        audio_kurtosis = 0.0
+    if np.isnan(audio_skewness):
+        audio_skewness = 0.0
+    
+    features = (
+        [rmse, spectral_centroid, spectral_bandwidth, rolloff, zcr] +
+        mfcc_means + mfcc_delta_means +
+        [audio_kurtosis, audio_skewness]
+    )
+    return np.array(features, dtype=np.float32)
+
+
+def extract_enhanced_features(y: np.ndarray, sr: int = SAMPLE_RATE) -> np.ndarray:
+    """Extract 54 enhanced features (Gemini recommendation).
+    
+    Includes statistical moments (kurtosis, skewness) for impulsive sound detection.
+    """
+    from scipy.stats import kurtosis, skew
+    
+    # Basic spectral features (5)
+    rmse = np.mean(librosa.feature.rms(y=y))
+    spectral_centroid = np.mean(librosa.feature.spectral_centroid(y=y, sr=sr))
+    spectral_bandwidth = np.mean(librosa.feature.spectral_bandwidth(y=y, sr=sr))
+    rolloff = np.mean(librosa.feature.spectral_rolloff(y=y, sr=sr))
+    zcr = np.mean(librosa.feature.zero_crossing_rate(y))
+    
+    # Spectral Contrast (7)
+    spectral_contrast = librosa.feature.spectral_contrast(y=y, sr=sr, n_bands=6)
+    contrast_means = [np.mean(band) for band in spectral_contrast]
+    
+    # Spectral Flatness (1)
+    spectral_flatness = np.mean(librosa.feature.spectral_flatness(y=y))
+    
+    # Statistical moments (2) - Handle NaN values
+    audio_kurtosis = kurtosis(y)
+    audio_skewness = skew(y)
+    if np.isnan(audio_kurtosis):
+        audio_kurtosis = 0.0
+    if np.isnan(audio_skewness):
+        audio_skewness = 0.0
+    
+    # MFCCs (13)
+    mfcc = librosa.feature.mfcc(y=y, sr=sr, n_mfcc=13)
+    mfcc_means = [np.mean(c) for c in mfcc]
+    
+    # MFCC Delta (13)
+    mfcc_delta = librosa.feature.delta(mfcc)
+    mfcc_delta_means = [np.mean(d) for d in mfcc_delta]
+    
+    # MFCC Delta-Delta (13)
+    mfcc_delta2 = librosa.feature.delta(mfcc, order=2)
+    mfcc_delta2_means = [np.mean(d) for d in mfcc_delta2]
+    
+    features = (
+        [rmse, spectral_centroid, spectral_bandwidth, rolloff, zcr] +
+        contrast_means + [spectral_flatness] +
+        [audio_kurtosis, audio_skewness] +
+        mfcc_means + mfcc_delta_means + mfcc_delta2_means
+    )
+    return np.array(features, dtype=np.float32)
+
+
 def get_feature_extractor(feature_set: str):
     """Get the appropriate feature extractor function."""
     extractors = {
@@ -163,6 +249,8 @@ def get_feature_extractor(feature_set: str):
         'contrast': extract_contrast_features,
         'full': extract_summary_features,
         'delta': extract_delta_features,
+        'delta_plus': extract_delta_plus_features,
+        'enhanced': extract_enhanced_features,
     }
     return extractors.get(feature_set, extract_baseline_features)
 
@@ -416,8 +504,8 @@ if __name__ == "__main__":
     parser.add_argument('--workers', type=int, default=None,
                        help='Number of parallel workers (default: auto)')
     parser.add_argument('--feature_set', type=str, default='baseline',
-                        choices=['baseline', 'flatness', 'contrast', 'full', 'delta'],
-                        help='Feature set: baseline(25), flatness(26), contrast(32), full(33), delta(45)')
+                        choices=['baseline', 'flatness', 'contrast', 'full', 'delta', 'delta_plus', 'enhanced'],
+                        help='Feature set: baseline(25), flatness(26), contrast(32), full(33), delta(45), delta_plus(47), enhanced(54)')
     parser.add_argument('--no_preprocess', action='store_true',
                         help='Disable audio preprocessing (use raw audio)')
     

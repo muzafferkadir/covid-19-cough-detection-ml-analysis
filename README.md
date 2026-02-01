@@ -2,12 +2,12 @@
 
 ## 🎯 Proje Amacı
 
-Bu proje, **öksürük seslerinden COVID-19 tespiti** yapan bir derin öğrenme sistemi geliştirmeyi amaçlamaktadır. Akademik bir çalışma olarak, farklı **model mimarileri**, **özellik setleri** ve **ön işleme yöntemlerinin** performansa etkisini kapsamlı bir ablasyon çalışmasıyla değerlendirmektedir.
+Bu proje, **öksürük seslerinden COVID-19 tespiti** yapan bir derin öğrenme sistemi geliştirmeyi amaçlamaktadır. Akademik bir çalışma olarak, **30 farklı deney kombinasyonu** ile model mimarileri, özellik setleri ve ön işleme yöntemlerinin performansa etkisini kapsamlı bir ablasyon çalışmasıyla değerlendirmektedir.
 
 ### Ana Araştırma Soruları
 
-1. **Model Mimarisi:** Wider MLP vs CNN1D - Hangi mimari öksürük sesi sınıflandırmada daha etkili?
-2. **Özellik Mühendisliği:** Farklı akustik özellik setlerinin (MFCC, delta, spectral flatness) etkisi nedir?
+1. **Model Mimarisi:** Wider MLP, CNN1D, LSTM, ResNet - Hangi mimari en etkili?
+2. **Özellik Mühendisliği:** MFCC tabanlı özellikler vs Mel-spektrogram performans farkı nedir?
 3. **Ön İşleme:** Ses ön işleme (gürültü azaltma, normalizasyon) genelleme performansını nasıl etkiler?
 4. **Cross-Dataset Generalization:** Bir veri setinde eğitilen model, farklı bir veri setinde ne kadar iyi geneller?
 
@@ -25,100 +25,164 @@ Bu proje, **öksürük seslerinden COVID-19 tespiti** yapan bir derin öğrenme 
 
 ---
 
-## 🧪 Deneysel Kurulum
+## 🧪 Kapsamlı Ablation Çalışması
 
-### Özellik Setleri
+### Toplam: 30 Deney Kombinasyonu
 
-| Özellik Seti | Boyut | Açıklama |
-|--------------|-------|----------|
-| **baseline** | 25 | 13 MFCC (mean) + 12 Chroma (mean) |
-| **delta** | 45 | 13 MFCC + 13 Δ-MFCC + 13 ΔΔ-MFCC + 6 diğer |
-| **flatness** | 26 | 13 MFCC (mean) + 13 MFCC (std) |
-| **full** | 33 | MFCC + Chroma + Spectral (centroid, bandwidth, rolloff, contrast, flatness, ZCR, RMS) |
+```
+MFCC Tabanlı:    3 model × 4 özellik seti × 2 ön işleme = 24 deney
+Mel-spectrogram: 3 model × 1 özellik × 2 ön işleme     = 6 deney
+─────────────────────────────────────────────────────────────────
+TOPLAM:                                                  30 deney
+```
 
 ### Model Mimarileri
 
-| Model | Parametreler | Açıklama |
-|-------|-------------|----------|
-| **Wider MLP** | ~150K | 4 katmanlı fully-connected (512→256→128→64) + BatchNorm + Dropout |
-| **CNN1D** | ~85K | 3 Conv1D katmanı (32→64→128) + Global Pooling + Dense |
+| Kategori | Model | Parametreler | Açıklama |
+|----------|-------|-------------|----------|
+| **MFCC** | Wider MLP | ~150K | BatchNorm + geniş katmanlar |
+| | CNN1D | ~85K | 3 Conv1D (32→64→128) + Global Pooling |
+| | LSTM | ~120K | 2 katmanlı bidirectional |
+| **Mel** | ResNet18 | ~11M | ImageNet pretrained |
+| | ResNet34 | ~21M | ImageNet pretrained |
+| | ResNet50 | ~23M | ImageNet pretrained |
 
-### Ön İşleme Modları
+### Özellik Setleri (MFCC Tabanlı)
 
-| Mod | Açıklama |
-|-----|----------|
-| **Preprocessed** | Gürültü azaltma (noisereduce) + Normalizasyon + Sessizlik kırpma |
-| **Raw** | Ham ses dosyasından direkt özellik çıkarma |
+| Özellik Seti | Boyut | Açıklama |
+|--------------|-------|----------|
+| **baseline** | 25 | Spectral features + 20 MFCC |
+| **delta** | 45 | baseline + Δ-MFCC + ΔΔ-MFCC |
+| **flatness** | 26 | baseline + spectral flatness |
+| **full** | 33 | Tüm spektral özellikler |
+
+### Mel-spectrogram Özellikleri
+
+| Özellik | Değer |
+|---------|-------|
+| Mel bins | 128 |
+| FFT size | 2048 |
+| Hop length | 512 |
+| Boyut | 128 × 216 |
 
 ---
 
 ## 📈 Deney Sonuçları
 
-### Tablo 1: Özellik Seti Karşılaştırması (Preprocessed Audio) - AUC
+### 🏆 En İyi Sonuçlar Özeti
 
-| Özellik Seti | Wider MLP | | CNN1D | |
-|--------------|-----------|---------|-------|---------|
-| | **Coswara** | **Virufy** | **Coswara** | **Virufy** |
-| baseline (25d) | 0.7020 | 0.7260 | 0.6653 | 0.6658 |
-| **delta (45d)** | 0.7222 | 0.7312 | 0.6354 | **0.7623** ⭐ |
-| flatness (26d) | 0.7098 | 0.6784 | 0.6542 | 0.7063 |
-| full (33d) | 0.7204 | 0.5471 | 0.6696 | 0.6849 |
+| Sıra | Konfigürasyon | Coswara AUC | Virufy AUC |
+|------|--------------|-------------|------------|
+| 1 | **CNN1D + delta + preprocessed** | 0.6354 | **0.7623** ⭐ |
+| 2 | Wider MLP + delta + preprocessed | 0.7222 | 0.7312 |
+| 3 | Wider MLP + baseline + preprocessed | 0.7020 | 0.7260 |
+| 4 | CNN1D + flatness + preprocessed | 0.6542 | 0.7063 |
+| 5 | ResNet18 + mel + preprocessed | 0.7146 | 0.6898 |
 
-### Tablo 2: Özellik Seti Karşılaştırması (Raw Audio) - AUC
+### Tablo 1: MFCC Model Karşılaştırması
 
-| Özellik Seti | Wider MLP | | CNN1D | |
-|--------------|-----------|---------|-------|---------|
-| | **Coswara** | **Virufy** | **Coswara** | **Virufy** |
-| baseline (25d) | 0.7369 | 0.6130 | 0.7146 | 0.5140 |
-| delta (45d) | 0.7531 | 0.5926 | 0.7096 | 0.5340 |
-| **flatness (26d)** | **0.7617** ⭐ | 0.6866 | 0.6931 | 0.5374 |
-| full (33d) | 0.7529 | 0.6030 | 0.7147 | 0.5200 |
+| Model | Feature | Prep. Coswara | Prep. Virufy | Raw Coswara | Raw Virufy |
+|-------|---------|---------------|--------------|-------------|------------|
+| **Wider MLP** | baseline | 0.7020 | **0.7260** | 0.7369 | 0.6130 |
+| **Wider MLP** | delta | 0.7222 | **0.7312** | 0.7531 | 0.5926 |
+| Wider MLP | flatness | 0.7098 | 0.6784 | 0.7617 | 0.6866 |
+| Wider MLP | full | 0.7204 | 0.5471 | 0.7529 | 0.6030 |
+| **CNN1D** | baseline | 0.6653 | 0.6658 | 0.7146 | 0.5140 |
+| **CNN1D** | **delta** | 0.6354 | **0.7623** ⭐ | 0.7096 | 0.5340 |
+| CNN1D | flatness | 0.6542 | 0.7063 | 0.6931 | 0.5374 |
+| CNN1D | full | 0.6696 | 0.6849 | 0.7147 | 0.5200 |
+| LSTM | baseline | 0.6609 | 0.5844 | 0.7211 | 0.4756 |
+| LSTM | delta | 0.7030 | 0.5368 | 0.7220 | 0.5612 |
+| LSTM | flatness | 0.6614 | 0.5936 | 0.7218 | 0.5769 |
+| LSTM | full | 0.6879 | 0.6553 | 0.7347 | 0.5510 |
 
-### Tablo 3: Ön İşleme Ablasyonu - Tüm Sonuçlar
+### Tablo 2: Mel-spectrogram Model Karşılaştırması
 
-| Model | Özellik | Ön İşleme | Coswara AUC | Virufy AUC | Δ Generalization |
-|-------|---------|-----------|-------------|------------|------------------|
-| Wider MLP | baseline | preprocessed | 0.7020 | **0.7260** | +0.024 |
-| Wider MLP | baseline | raw | 0.7369 | 0.6130 | -0.124 |
-| CNN1D | baseline | preprocessed | 0.6653 | 0.6658 | +0.001 |
-| CNN1D | baseline | raw | 0.7146 | 0.5140 | -0.201 |
-| Wider MLP | delta | preprocessed | 0.7222 | **0.7312** | +0.009 |
-| Wider MLP | delta | raw | 0.7531 | 0.5926 | -0.161 |
-| CNN1D | delta | preprocessed | 0.6354 | **0.7623** ⭐ | +0.127 |
-| CNN1D | delta | raw | 0.7096 | 0.5340 | -0.176 |
-| Wider MLP | flatness | preprocessed | 0.7098 | 0.6784 | -0.031 |
-| Wider MLP | flatness | raw | **0.7617** | 0.6866 | -0.075 |
-| CNN1D | flatness | preprocessed | 0.6542 | 0.7063 | +0.052 |
-| CNN1D | flatness | raw | 0.6931 | 0.5374 | -0.156 |
-| Wider MLP | full | preprocessed | 0.7204 | 0.5471 | -0.173 |
-| Wider MLP | full | raw | 0.7529 | 0.6030 | -0.150 |
-| CNN1D | full | preprocessed | 0.6696 | 0.6849 | +0.015 |
-| CNN1D | full | raw | 0.7147 | 0.5200 | -0.195 |
+| Model | Preprocessing | Coswara AUC | Virufy AUC |
+|-------|---------------|-------------|------------|
+| ResNet18 | preprocessed | 0.7146 | **0.6898** |
+| ResNet18 | raw | 0.7821 | 0.6019 |
+| ResNet34 | preprocessed | 0.7150 | 0.6493 |
+| ResNet34 | raw | 0.8026 | 0.6430 |
+| ResNet50 | preprocessed | 0.7491 | 0.6772 |
+| ResNet50 | raw | 0.8165 | 0.6478 |
 
 ---
 
 ## 🔍 Temel Bulgular
 
-### 1. Cross-Dataset Generalization için En İyi Konfigürasyon
-- **CNN1D + Delta Features + Preprocessed: Virufy AUC = 0.7623** ⭐
-- Preprocessing, genelleme performansını ortalama **+15-20%** artırır
-
-### 2. Single-Dataset Performansı için En İyi Konfigürasyon  
-- **Wider MLP + Flatness Features + Raw: Coswara AUC = 0.7617** ⭐
-- Raw audio, eğitim setinde daha yüksek performans verir ancak genellemez
-
-### 3. Ön İşlemenin Etkisi
+### 1. ✅ Preprocessing Paradoksu
 ```
                     Preprocessed    Raw         Fark
-Virufy AUC (avg):   0.6885         0.5685      +0.12 (Preprocessing DAHA İYİ)
-Coswara AUC (avg):  0.6878         0.7295      -0.04 (Raw DAHA İYİ)
+Virufy AUC (avg):   0.6577         0.6041      +8.9% (Preprocessed DAHA İYİ) ✓
+Coswara AUC (avg):  0.7020         0.7464      -6.0% (Raw DAHA İYİ)
+```
+**Yorum:** Preprocessing, eğitim performansını düşürür ama **cross-dataset generalization'ı %8.9 artırır**.
+
+### 2. ✅ MFCC vs Mel-spectrogram
+```
+MFCC en iyi Virufy AUC:           0.7623 (CNN1D + delta + preprocessed)
+Mel-spectrogram en iyi Virufy:    0.6898 (ResNet18 + preprocessed)
+Fark:                             +10.5% (MFCC DAHA İYİ) ✓
+```
+**Yorum:** Basit MFCC özellikleri, karmaşık mel-spektrogram + derin ağlardan **daha iyi genelleme** yapıyor.
+
+### 3. ✅ Model Karmaşıklığı ≠ Performans
+```
+Model Sıralaması (Virufy AUC bazında):
+1. CNN1D:       0.7623  (85K params)   ← En basit MFCC model
+2. Wider MLP:   0.7312  (150K params)  
+3. ResNet50:    0.6772  (23M params)   ← 270x daha fazla parametre
+4. ResNet18:    0.6898  (11M params)
+5. LSTM:        0.6553  (120K params)
 ```
 
-**Yorum:** Ön işleme, training performansını biraz düşürür ama cross-dataset generalization'ı önemli ölçüde artırır.
+### 4. ✅ Özellik Seti Etkisi
+```
+Özellik Seti Sıralaması (max Virufy AUC):
+1. delta (45d):    0.7623 ← Temporal bilgi kritik
+2. baseline (25d): 0.7260
+3. flatness (26d): 0.7063
+4. full (33d):     0.6849 ← Daha fazla özellik ≠ daha iyi
+```
 
-### 4. Model Karşılaştırması
-- **Wider MLP:** Tüm koşullarda tutarlı performans, preprocessing'den bağımsız çalışır
-- **CNN1D:** Preprocessed + delta ile en iyi generalization, raw audio'da zayıf
+---
+
+## 📊 İstatistiksel Analiz
+
+### Model Bazlı Performans
+
+| Model | Ortalama Virufy AUC | Std | Min | Max |
+|-------|---------------------|-----|-----|-----|
+| ResNet50 | 0.6625 | 0.0208 | 0.6478 | 0.6772 |
+| Wider MLP | 0.6472 | 0.0675 | 0.5471 | 0.7312 |
+| ResNet34 | 0.6462 | 0.0045 | 0.6430 | 0.6493 |
+| ResNet18 | 0.6458 | 0.0622 | 0.6019 | 0.6898 |
+| CNN1D | 0.6156 | 0.0995 | 0.5140 | 0.7623 |
+| LSTM | 0.6143 | 0.0453 | 0.5368 | 0.6553 |
+
+### Cross-Dataset Generalization Gap
+
+```
+Ortalama Gap (Coswara - Virufy): 0.0933
+En İyi Genelleme (Negatif Gap):
+  1. CNN1D + delta + preprocessed:    gap = -0.1269 (Virufy > Coswara!)
+  2. CNN1D + flatness + preprocessed: gap = -0.0521
+  3. Wider MLP + baseline + prep:     gap = -0.0240
+```
+
+---
+
+## 📊 Görselleştirmeler
+
+Tüm grafikler `paper/figures/` klasöründe mevcuttur:
+
+| Figür | Açıklama |
+|-------|----------|
+| `preprocessing_effect.png` | Preprocessing'in dataset'ler arası etkisi |
+| `model_comparison_heatmap.png` | Model vs Feature heatmap |
+| `tradeoff_scatter.png` | Coswara vs Virufy performans trade-off |
+| `feature_comparison.png` | Özellik setleri karşılaştırması |
 
 ---
 
@@ -138,41 +202,26 @@ py -3.12 -m venv venv
 # Bağımlılıkları yükle
 pip install -r requirements.txt
 pip install torch --index-url https://download.pytorch.org/whl/cu121
-
-# Veri setlerini indir ve özellikleri çıkar
-python setup.py
-```
-
-### Özellik Çıkarma
-
-```powershell
-# Preprocessed features (önerilen)
-python preprocess.py --feature_set delta --workers 8
-python preprocess_virufy.py --feature_set delta --workers 4
-
-# Raw features
-python preprocess.py --feature_set delta --workers 8 --no_preprocess
-python preprocess_virufy.py --feature_set delta --workers 4 --no_preprocess
-```
-
-### Model Eğitimi
-
-```powershell
-# En iyi cross-dataset model (CNN1D + delta + preprocessed)
-python train.py --model cnn1d --feature_set delta --epochs 50
-
-# En iyi single-dataset model (Wider MLP + flatness + raw)  
-python train.py --model wider_mlp --feature_set flatness_raw --epochs 50
-
-# Tüm modelleri karşılaştır
-python train.py --compare_all --epochs 50
 ```
 
 ### Tüm Deneyleri Çalıştırma
 
 ```powershell
-# 16 deney kombinasyonunu otomatik çalıştır
-python run_complete_experiments.py
+# 30 deney kombinasyonunu çalıştır (skip_preprocess ile cached features kullan)
+python run_all_ablation.py --epochs 50 --skip_preprocess
+
+# Makale materyallerini oluştur (tablolar + grafikler)
+python paper/generate_paper_materials.py
+```
+
+### Tek Deney Çalıştırma
+
+```powershell
+# En iyi cross-dataset model (CNN1D + delta + preprocessed)
+python train.py --model cnn1d --feature_set delta --epochs 50
+
+# Mel-spectrogram model
+python train_mel.py --model resnet18 --preprocessing clean --epochs 50
 ```
 
 ---
@@ -181,24 +230,24 @@ python run_complete_experiments.py
 
 ```
 anomali/
-├── train.py                    # Model eğitimi ve değerlendirme
-├── preprocess.py               # Coswara özellik çıkarma
-├── preprocess_virufy.py        # Virufy özellik çıkarma
+├── train.py                    # MFCC model eğitimi
+├── train_mel.py                # Mel-spectrogram model eğitimi
+├── preprocess.py               # Coswara MFCC özellik çıkarma
+├── preprocess_virufy.py        # Virufy MFCC özellik çıkarma
+├── preprocess_mel.py           # Mel-spectrogram özellik çıkarma
 ├── audio_utils.py              # Ses ön işleme fonksiyonları
-├── run_complete_experiments.py # Otomatik deney runner
-├── setup.py                    # Otomatik kurulum
-├── requirements.txt            # Bağımlılıklar
-├── Coswara-Data/               # Coswara veri seti
-├── Virufy-Data/                # Virufy veri seti
+├── run_all_ablation.py         # 30 deney runner
 ├── cached_features/            # Önbelleğe alınmış özellikler
-│   ├── coswara_baseline/       # Preprocessed baseline
-│   ├── coswara_baseline_raw/   # Raw baseline
-│   ├── coswara_delta/          # Preprocessed delta
-│   ├── coswara_delta_raw/      # Raw delta
+│   ├── coswara_delta/          # Preprocessed MFCC
+│   ├── coswara_delta_raw/      # Raw MFCC
+│   ├── coswara_mel_clean/      # Preprocessed mel-spectrogram
 │   └── ...
-├── checkpoints/                # Kaydedilen modeller
-└── results/                    # Deney sonuçları (JSON)
-    └── complete_experiments.json
+├── results/                    
+│   └── ablation_complete.json  # 30 deney sonuçları
+└── paper/                      # Makale materyalleri
+    ├── generate_paper_materials.py
+    ├── tables/                 # LaTeX tablolar
+    └── figures/                # Grafikler (PNG + PDF)
 ```
 
 ---
@@ -207,14 +256,16 @@ anomali/
 
 ### Ses Ön İşleme Pipeline
 1. **Noise Reduction:** Spectral gating (noisereduce library)
-2. **Normalization:** Peak normalization to [-1, 1]
-3. **Silence Trimming:** librosa.effects.trim (top_db=20)
+2. **Bandpass Filter:** 100-8000 Hz
+3. **Normalization:** Peak normalization [-1, 1]
+4. **Silence Trimming:** librosa.effects.trim (top_db=20)
 
 ### Eğitim Konfigürasyonu
 - **Optimizer:** AdamW (lr=0.001, weight_decay=0.01)
 - **Loss:** BCEWithLogitsLoss (class weights ile dengelenmiş)
-- **Early Stopping:** 5 epoch patience
+- **Early Stopping:** 5 epoch patience (validation AUC)
 - **Batch Size:** 32
+- **Epochs:** 50
 
 ### Donanım
 - **GPU:** NVIDIA GeForce RTX 4070 SUPER

@@ -137,32 +137,8 @@ def load_virufy_data(sound_types: List[str] = None) -> Tuple[np.ndarray, np.ndar
     return load_cached_data(CACHE_DIR_VIRUFY, ['cough'], dataset_name="virufy")
 
 
-class MLP(nn.Module):
-    """Simple MLP for classification."""
-    
-    def __init__(self, input_size: int = 26):
-        super(MLP, self).__init__()
-        self.network = nn.Sequential(
-            nn.Linear(input_size, 512),
-            nn.ReLU(),
-            nn.Dropout(0.3),
-            nn.Linear(512, 256),
-            nn.ReLU(),
-            nn.Dropout(0.3),
-            nn.Linear(256, 128),
-            nn.ReLU(),
-            nn.Dropout(0.3),
-            nn.Linear(128, 64),
-            nn.ReLU(),
-            nn.Linear(64, 1)
-        )
-    
-    def forward(self, x):
-        return self.network(x).squeeze(-1)
-
-
 class WiderMLP(nn.Module):
-    """Wider MLP with more neurons."""
+    """Wider MLP with BatchNorm - best consistent performance."""
     
     def __init__(self, input_size: int = 26):
         super(WiderMLP, self).__init__()
@@ -263,123 +239,12 @@ class LSTM(nn.Module):
         return self.fc(hidden).squeeze(-1)
 
 
-class TransformerModel(nn.Module):
-    """Transformer treating each sound type as a token."""
-    
-    def __init__(self, input_size: int = 26, num_sounds: int = 1):
-        super(TransformerModel, self).__init__()
-        self.num_sounds = num_sounds
-        self.features_per_sound = input_size // num_sounds
-        
-        self.embedding = nn.Linear(self.features_per_sound, 128)
-        
-        encoder_layer = nn.TransformerEncoderLayer(
-            d_model=128,
-            nhead=4,
-            dim_feedforward=256,
-            dropout=0.3,
-            batch_first=True
-        )
-        self.transformer = nn.TransformerEncoder(encoder_layer, num_layers=2)
-        
-        self.fc = nn.Sequential(
-            nn.Linear(128, 64),
-            nn.ReLU(),
-            nn.Dropout(0.3),
-            nn.Linear(64, 1)
-        )
-    
-    def forward(self, x):
-        batch_size = x.size(0)
-        # Reshape: (batch, features) -> (batch, num_sounds, features_per_sound)
-        x = x.view(batch_size, self.num_sounds, self.features_per_sound)
-        
-        # Embed and transform
-        x = self.embedding(x)
-        x = self.transformer(x)
-        
-        # Global average pooling
-        x = x.mean(dim=1)
-        
-        return self.fc(x).squeeze(-1)
-
-
-class CRNN(nn.Module):
-    """CRNN: CNN + RNN hybrid model.
-    First extracts local features with CNN, then captures temporal dependencies with LSTM.
-    """
-    
-    def __init__(self, input_size: int = 26, num_sounds: int = 1):
-        super(CRNN, self).__init__()
-        self.num_sounds = num_sounds
-        self.features_per_sound = input_size // num_sounds
-        
-        # CNN layers for local feature extraction
-        self.conv = nn.Sequential(
-            nn.Conv1d(num_sounds, 64, kernel_size=3, padding=1),
-            nn.BatchNorm1d(64),
-            nn.ReLU(),
-            nn.Conv1d(64, 128, kernel_size=3, padding=1),
-            nn.BatchNorm1d(128),
-            nn.ReLU(),
-        )
-        
-        # LSTM for temporal modeling
-        self.lstm = nn.LSTM(
-            input_size=128,
-            hidden_size=64,
-            num_layers=2,
-            batch_first=True,
-            dropout=0.3,
-            bidirectional=True
-        )
-        
-        # Attention layer
-        self.attention = nn.Sequential(
-            nn.Linear(128, 64),  # 64*2 for bidirectional
-            nn.Tanh(),
-            nn.Linear(64, 1)
-        )
-        
-        # Classifier
-        self.fc = nn.Sequential(
-            nn.Linear(128, 64),
-            nn.ReLU(),
-            nn.Dropout(0.3),
-            nn.Linear(64, 1)
-        )
-    
-    def forward(self, x):
-        batch_size = x.size(0)
-        
-        # Reshape: (batch, features) -> (batch, num_sounds, features_per_sound)
-        x = x.view(batch_size, self.num_sounds, self.features_per_sound)
-        
-        # CNN: (batch, num_sounds, features) -> (batch, 128, features)
-        x = self.conv(x)
-        
-        # Transpose for LSTM: (batch, 128, features) -> (batch, features, 128)
-        x = x.permute(0, 2, 1)
-        
-        # LSTM: (batch, seq_len, 128)
-        lstm_out, _ = self.lstm(x)
-        
-        # Attention mechanism
-        attention_weights = torch.softmax(self.attention(lstm_out), dim=1)
-        context = torch.sum(attention_weights * lstm_out, dim=1)
-        
-        return self.fc(context).squeeze(-1)
-
-
 def get_model(model_name: str, input_size: int, num_sounds: int):
     """Factory function to create models."""
     models = {
-        'mlp': MLP(input_size),
         'wider_mlp': WiderMLP(input_size),
         'cnn1d': CNN1D(input_size, num_sounds),
         'lstm': LSTM(input_size, num_sounds),
-        'transformer': TransformerModel(input_size, num_sounds),
-        'crnn': CRNN(input_size, num_sounds)
     }
     
     if model_name not in models:
@@ -685,8 +550,8 @@ def train_model(X: np.ndarray, y: np.ndarray, model_name: str = 'mlp', num_sound
 def main():
     parser = argparse.ArgumentParser(description='Train COVID-19 cough detection models')
     parser.add_argument('--model', type=str, default='wider_mlp',
-                        choices=['mlp', 'wider_mlp', 'cnn1d', 'lstm', 'transformer', 'crnn'],
-                        help='Model architecture (default: wider_mlp)')
+                        choices=['wider_mlp', 'cnn1d', 'lstm'],
+                        help='Model architecture')
     parser.add_argument('--epochs', type=int, default=50)
     parser.add_argument('--batch_size', type=int, default=32)
     parser.add_argument('--lr', type=float, default=1e-3)
@@ -695,9 +560,9 @@ def main():
     parser.add_argument('--sounds', type=str, nargs='+', default=['cough-heavy'],
                         choices=SOUND_TYPES, help='Sound types to use from Coswara')
     parser.add_argument('--feature_set', type=str, default='baseline',
-                        choices=['baseline', 'flatness', 'contrast', 'full', 'delta',
-                                'baseline_raw', 'flatness_raw', 'contrast_raw', 'full_raw', 'delta_raw'],
-                        help='Feature set: baseline(25), flatness(26), contrast(32), full(33), delta(45). Add _raw suffix for raw audio.')
+                        choices=['baseline', 'flatness', 'contrast', 'full', 'delta', 'delta_plus', 'enhanced',
+                                'baseline_raw', 'flatness_raw', 'contrast_raw', 'full_raw', 'delta_raw', 'delta_plus_raw', 'enhanced_raw'],
+                        help='Feature set: baseline(25), flatness(26), contrast(32), full(33), delta(45), delta_plus(47), enhanced(54). Add _raw suffix for raw audio.')
     
     args = parser.parse_args()
     set_seed(args.seed)
@@ -727,7 +592,7 @@ def main():
     
     if args.compare_all:
         # Compare all models
-        models = ['mlp', 'wider_mlp', 'cnn1d', 'lstm', 'transformer', 'crnn']
+        models = ['wider_mlp', 'cnn1d', 'lstm']
         results = []
         
         for model_name in models:

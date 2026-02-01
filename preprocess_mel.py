@@ -7,6 +7,7 @@ Usage:
     python preprocess_mel.py --clean            # Coswara with audio preprocessing
     python preprocess_mel.py --dataset virufy   # Virufy
     python preprocess_mel.py --dataset both     # Both datasets
+    python preprocess_mel.py --workers 8        # Use 8 parallel workers
 """
 
 import numpy as np
@@ -14,8 +15,11 @@ import pandas as pd
 import librosa
 from pathlib import Path
 from tqdm import tqdm
-from typing import Optional
+from typing import Optional, Dict, Any
 import argparse
+import multiprocessing as mp
+import warnings
+warnings.filterwarnings('ignore')
 
 # Parameters
 SAMPLE_RATE = 22050
@@ -34,7 +38,7 @@ CACHE_DIR_VIRUFY_MEL = Path("cached_features/virufy_mel")
 CACHE_DIR_VIRUFY_MEL_CLEAN = Path("cached_features/virufy_mel_clean")
 
 # Sound types
-COSWARA_SOUNDS = ['cough-heavy']  # Focus on cough-heavy only for speed
+COSWARA_SOUNDS = ['cough-heavy']
 VIRUFY_SOUNDS = ['cough']
 
 
@@ -56,66 +60,119 @@ def extract_mel_spectrogram(y: np.ndarray, sr: int = SAMPLE_RATE) -> np.ndarray:
     Returns:
         Mel spectrogram of shape (n_mels, time_frames) normalized to [0, 1]
     """
-    # Compute mel spectrogram
     mel_spec = librosa.feature.melspectrogram(
         y=y, sr=sr, 
         n_mels=N_MELS, 
         hop_length=HOP_LENGTH,
         n_fft=N_FFT
     )
-    
-    # Convert to log scale (dB)
     mel_spec_db = librosa.power_to_db(mel_spec, ref=np.max)
-    
-    # Normalize to [0, 1]
     mel_spec_norm = (mel_spec_db - mel_spec_db.min()) / (mel_spec_db.max() - mel_spec_db.min() + 1e-8)
-    
     return mel_spec_norm.astype(np.float32)
 
 
 def pad_or_truncate_spectrogram(spec: np.ndarray, target_width: int = 216) -> np.ndarray:
-    """Pad or truncate spectrogram to fixed width.
-    
-    Args:
-        spec: Mel spectrogram of shape (n_mels, time_frames)
-        target_width: Target number of time frames (216 = ~5s at hop_length=512, sr=22050)
-    
-    Returns:
-        Spectrogram of shape (n_mels, target_width)
-    """
+    """Pad or truncate spectrogram to fixed width."""
     current_width = spec.shape[1]
     
     if current_width < target_width:
-        # Pad with zeros
         pad_width = target_width - current_width
         spec = np.pad(spec, ((0, 0), (0, pad_width)), mode='constant', constant_values=0)
     elif current_width > target_width:
-        # Truncate
         spec = spec[:, :target_width]
     
     return spec
 
 
-def preprocess_coswara_mel(data_dir: Path = COSWARA_DIR, cache_dir: Path = CACHE_DIR_COSWARA_MEL,
-                           use_clean: bool = False):
-    """Extract mel spectrograms from Coswara dataset."""
+def process_coswara_sample(task: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Process a single Coswara sample (for multiprocessing)."""
+    user_id = task['user_id']
+    label = task['label']
+    user_folder = task['user_folder']
+    cache_file = task['cache_file']
+    use_clean = task['use_clean']
     
-    # Import audio preprocessor if needed
-    audio_preprocessor = None
-    if use_clean:
-        try:
-            from audio_utils import AudioPreprocessor
-            audio_preprocessor = AudioPreprocessor(
-                target_sr=SAMPLE_RATE,
-                target_duration=DURATION,
-                trim_silence=True,
-                normalize=True,
-                reduce_noise=True
-            )
-            print("Audio preprocessing ENABLED")
-        except ImportError:
-            print("WARNING: audio_utils.py not found, using raw audio")
-            use_clean = False
+    if Path(cache_file).exists():
+        return {'status': 'cached', 'user_id': user_id}
+    
+    audio_path = Path(user_folder) / "cough-heavy.wav"
+    if not audio_path.exists():
+        return None
+    
+    try:
+        y, sr = librosa.load(audio_path, sr=SAMPLE_RATE, duration=DURATION, mono=True)
+        
+        if len(y) < sr * 0.5:
+            return None
+        
+        if use_clean:
+            try:
+                from audio_utils import AudioPreprocessor
+                preprocessor = AudioPreprocessor(
+                    target_sr=SAMPLE_RATE,
+                    target_duration=DURATION,
+                    trim_silence=True,
+                    normalize=True,
+                    reduce_noise=True
+                )
+                y = preprocessor.process(y, sr)
+            except:
+                pass
+        
+        mel_spec = extract_mel_spectrogram(y, sr)
+        mel_spec = pad_or_truncate_spectrogram(mel_spec)
+        
+        np.savez(cache_file, mel=mel_spec, label=label, user_id=user_id)
+        return {'status': 'processed', 'user_id': user_id, 'label': label}
+        
+    except Exception as e:
+        return None
+
+
+def process_virufy_sample(task: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Process a single Virufy sample (for multiprocessing)."""
+    audio_path = task['audio_path']
+    label = task['label']
+    cache_file = task['cache_file']
+    sample_id = task['sample_id']
+    use_clean = task['use_clean']
+    
+    if Path(cache_file).exists():
+        return {'status': 'cached', 'sample_id': sample_id}
+    
+    try:
+        y, sr = librosa.load(str(audio_path), sr=SAMPLE_RATE, duration=DURATION, mono=True)
+        
+        if len(y) < sr * 0.1:
+            return None
+        
+        if use_clean:
+            try:
+                from audio_utils import AudioPreprocessor
+                preprocessor = AudioPreprocessor(
+                    target_sr=SAMPLE_RATE,
+                    target_duration=DURATION,
+                    trim_silence=True,
+                    normalize=True,
+                    reduce_noise=True
+                )
+                y = preprocessor.process(y, sr)
+            except:
+                pass
+        
+        mel_spec = extract_mel_spectrogram(y, sr)
+        mel_spec = pad_or_truncate_spectrogram(mel_spec)
+        
+        np.savez(cache_file, mel=mel_spec, label=label, sample_id=sample_id)
+        return {'status': 'processed', 'sample_id': sample_id, 'label': label}
+        
+    except Exception as e:
+        return None
+
+
+def preprocess_coswara_mel(data_dir: Path = COSWARA_DIR, cache_dir: Path = CACHE_DIR_COSWARA_MEL,
+                           use_clean: bool = False, num_workers: int = None):
+    """Extract mel spectrograms from Coswara dataset with multiprocessing."""
     
     cache_dir.mkdir(parents=True, exist_ok=True)
     
@@ -139,75 +196,54 @@ def preprocess_coswara_mel(data_dir: Path = COSWARA_DIR, cache_dir: Path = CACHE
                 if user_folder.is_dir():
                     user_folders[user_folder.name] = user_folder
     
-    # Process each user
-    processed = 0
-    skipped = 0
-    
-    for _, row in tqdm(df_filtered.iterrows(), total=len(df_filtered), desc="Coswara mel"):
+    # Prepare tasks
+    tasks = []
+    for _, row in df_filtered.iterrows():
         user_id = row['id']
         label = int(row['label'])
         
         user_folder = user_folders.get(user_id)
         if user_folder is None:
-            skipped += 1
             continue
         
-        cache_file = cache_dir / f"{user_id}.npz"
-        if cache_file.exists():
+        tasks.append({
+            'user_id': user_id,
+            'label': label,
+            'user_folder': str(user_folder),
+            'cache_file': str(cache_dir / f"{user_id}.npz"),
+            'use_clean': use_clean
+        })
+    
+    # Process with multiprocessing
+    if num_workers is None:
+        num_workers = max(1, mp.cpu_count() - 1)
+    
+    processed = 0
+    skipped = 0
+    
+    if num_workers > 1:
+        with mp.Pool(processes=num_workers) as pool:
+            results = list(tqdm(
+                pool.imap(process_coswara_sample, tasks),
+                total=len(tasks),
+                desc=f"Coswara mel ({num_workers} workers)"
+            ))
+    else:
+        results = [process_coswara_sample(t) for t in tqdm(tasks, desc="Coswara mel")]
+    
+    for r in results:
+        if r is not None:
             processed += 1
-            continue
-        
-        # Extract mel spectrogram for cough-heavy
-        audio_path = user_folder / "cough-heavy.wav"
-        if not audio_path.exists():
+        else:
             skipped += 1
-            continue
-        
-        try:
-            y, sr = librosa.load(audio_path, sr=SAMPLE_RATE, duration=DURATION, mono=True)
-            
-            if len(y) < sr * 0.5:
-                skipped += 1
-                continue
-            
-            if audio_preprocessor is not None:
-                try:
-                    y = audio_preprocessor.process(y, sr)
-                except:
-                    pass
-            
-            mel_spec = extract_mel_spectrogram(y, sr)
-            mel_spec = pad_or_truncate_spectrogram(mel_spec)
-            
-            np.savez(cache_file, mel=mel_spec, label=label, user_id=user_id)
-            processed += 1
-            
-        except Exception as e:
-            skipped += 1
-            continue
     
     print(f"Processed: {processed}, Skipped: {skipped}")
     create_index(cache_dir, "coswara")
 
 
 def preprocess_virufy_mel(data_dir: Path = VIRUFY_DIR, cache_dir: Path = CACHE_DIR_VIRUFY_MEL,
-                          use_clean: bool = False):
-    """Extract mel spectrograms from Virufy dataset."""
-    
-    audio_preprocessor = None
-    if use_clean:
-        try:
-            from audio_utils import AudioPreprocessor
-            audio_preprocessor = AudioPreprocessor(
-                target_sr=SAMPLE_RATE,
-                target_duration=DURATION,
-                trim_silence=True,
-                normalize=True,
-                reduce_noise=True
-            )
-            print("Audio preprocessing ENABLED")
-        except ImportError:
-            use_clean = False
+                          use_clean: bool = False, num_workers: int = None):
+    """Extract mel spectrograms from Virufy dataset with multiprocessing."""
     
     cache_dir.mkdir(parents=True, exist_ok=True)
     
@@ -230,36 +266,40 @@ def preprocess_virufy_mel(data_dir: Path = VIRUFY_DIR, cache_dir: Path = CACHE_D
     
     print(f"Virufy samples: {len(audio_samples)}")
     
+    # Prepare tasks
+    tasks = []
+    for audio_path, label in audio_samples:
+        sample_id = audio_path.stem
+        tasks.append({
+            'audio_path': str(audio_path),
+            'label': label,
+            'sample_id': sample_id,
+            'cache_file': str(cache_dir / f"{sample_id}.npz"),
+            'use_clean': use_clean
+        })
+    
+    # Process with multiprocessing
+    if num_workers is None:
+        num_workers = max(1, mp.cpu_count() - 1)
+    
     processed = 0
     skipped = 0
     
-    for audio_path, label in tqdm(audio_samples, desc="Virufy mel"):
-        sample_id = audio_path.stem
-        cache_file = cache_dir / f"{sample_id}.npz"
-        
-        if cache_file.exists():
+    if num_workers > 1:
+        with mp.Pool(processes=num_workers) as pool:
+            results = list(tqdm(
+                pool.imap(process_virufy_sample, tasks),
+                total=len(tasks),
+                desc=f"Virufy mel ({num_workers} workers)"
+            ))
+    else:
+        results = [process_virufy_sample(t) for t in tqdm(tasks, desc="Virufy mel")]
+    
+    for r in results:
+        if r is not None:
             processed += 1
-            continue
-        
-        try:
-            y, sr = librosa.load(str(audio_path), sr=SAMPLE_RATE, duration=DURATION, mono=True)
-            
-            if len(y) < sr * 0.1:
-                skipped += 1
-                continue
-            
-            if audio_preprocessor is not None:
-                y = audio_preprocessor.process(y, sr)
-            
-            mel_spec = extract_mel_spectrogram(y, sr)
-            mel_spec = pad_or_truncate_spectrogram(mel_spec)
-            
-            np.savez(cache_file, mel=mel_spec, label=label, sample_id=sample_id)
-            processed += 1
-            
-        except Exception as e:
+        else:
             skipped += 1
-            continue
     
     print(f"Processed: {processed}, Skipped: {skipped}")
     create_index(cache_dir, "virufy")
@@ -300,22 +340,27 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description='Extract mel spectrograms')
     parser.add_argument('--dataset', choices=['coswara', 'virufy', 'both'], default='both')
     parser.add_argument('--clean', action='store_true', help='Apply audio preprocessing')
+    parser.add_argument('--workers', type=int, default=None,
+                        help='Number of parallel workers (default: CPU count - 1)')
     
     args = parser.parse_args()
     
     mode = "CLEAN" if args.clean else "RAW"
+    workers = args.workers if args.workers else max(1, mp.cpu_count() - 1)
+    
     print(f"Audio preprocessing: {mode}")
     print(f"Mel spectrogram: {N_MELS} mels, {N_FFT} FFT, {HOP_LENGTH} hop")
+    print(f"Workers: {workers}")
     print()
     
     if args.dataset in ['coswara', 'both']:
         cache = CACHE_DIR_COSWARA_MEL_CLEAN if args.clean else CACHE_DIR_COSWARA_MEL
         print(f"Coswara cache: {cache}")
-        preprocess_coswara_mel(COSWARA_DIR, cache, use_clean=args.clean)
+        preprocess_coswara_mel(COSWARA_DIR, cache, use_clean=args.clean, num_workers=workers)
     
     if args.dataset in ['virufy', 'both']:
         cache = CACHE_DIR_VIRUFY_MEL_CLEAN if args.clean else CACHE_DIR_VIRUFY_MEL
         print(f"\nVirufy cache: {cache}")
-        preprocess_virufy_mel(VIRUFY_DIR, cache, use_clean=args.clean)
+        preprocess_virufy_mel(VIRUFY_DIR, cache, use_clean=args.clean, num_workers=workers)
     
-    print("\nDone! Use --use_mel flag in train.py to train with mel spectrograms.")
+    print("\nDone! Use train_mel.py to train with mel spectrograms.")

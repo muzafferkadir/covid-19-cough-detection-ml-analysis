@@ -1,0 +1,58 @@
+{
+  "preprocessing_effect": {
+    "paired_t_test": {
+      "preprocessed_mean": NaN,
+      "preprocessed_std": NaN,
+      "raw_mean": NaN,
+      "raw_std": NaN,
+      "t_statistic": NaN,
+      "p_value": NaN,
+      "significant": false,
+      "cohens_d": NaN
+    }
+  },
+  "mfcc_vs_mel": {
+    "independent_t_test": {
+      "mfcc_mean": NaN,
+      "mfcc_std": NaN,
+      "mel_mean": NaN,
+      "mel_std": NaN,
+      "t_statistic": NaN,
+      "p_value": NaN,
+      "significant": false,
+      "cohens_d": NaN
+    }
+  },
+  "model_confidence_intervals": {
+    "wider_mlp": {
+      "mean": 0.6128499999999999,
+      "ci_lower": 0.5902234375000001,
+      "ci_upper": 0.6365375
+    },
+    "cnn1d": {
+      "mean": NaN,
+      "ci_lower": NaN,
+      "ci_upper": NaN
+    },
+    "lstm": {
+      "mean": NaN,
+      "ci_lower": NaN,
+      "ci_upper": NaN
+    },
+    "resnet18": {
+      "mean": NaN,
+      "ci_lower": NaN,
+      "ci_upper": NaN
+    },
+    "resnet34": {
+      "mean": NaN,
+      "ci_lower": NaN,
+      "ci_upper": NaN
+    },
+    "resnet50": {
+      "mean": NaN,
+      "ci_lower": NaN,
+      "ci_upper": NaN
+    }
+  }
+}

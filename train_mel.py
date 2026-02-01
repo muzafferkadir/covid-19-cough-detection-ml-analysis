@@ -88,57 +88,6 @@ def load_mel_data(cache_dir: Path, dataset_name: str = "dataset") -> Tuple[np.nd
     return X, y
 
 
-class CNN2D(nn.Module):
-    """Simple 2D CNN for mel spectrogram classification."""
-    
-    def __init__(self, n_mels: int = 128, n_frames: int = 216):
-        super(CNN2D, self).__init__()
-        
-        self.features = nn.Sequential(
-            # Block 1: 128x216 -> 64x108
-            nn.Conv2d(1, 32, kernel_size=3, padding=1),
-            nn.BatchNorm2d(32),
-            nn.ReLU(),
-            nn.MaxPool2d(2),
-            
-            # Block 2: 64x108 -> 32x54
-            nn.Conv2d(32, 64, kernel_size=3, padding=1),
-            nn.BatchNorm2d(64),
-            nn.ReLU(),
-            nn.MaxPool2d(2),
-            
-            # Block 3: 32x54 -> 16x27
-            nn.Conv2d(64, 128, kernel_size=3, padding=1),
-            nn.BatchNorm2d(128),
-            nn.ReLU(),
-            nn.MaxPool2d(2),
-            
-            # Block 4: 16x27 -> 8x13
-            nn.Conv2d(128, 256, kernel_size=3, padding=1),
-            nn.BatchNorm2d(256),
-            nn.ReLU(),
-            nn.MaxPool2d(2),
-            
-            # Global Average Pooling
-            nn.AdaptiveAvgPool2d((1, 1))
-        )
-        
-        self.classifier = nn.Sequential(
-            nn.Flatten(),
-            nn.Dropout(0.5),
-            nn.Linear(256, 128),
-            nn.ReLU(),
-            nn.Dropout(0.3),
-            nn.Linear(128, 1)
-        )
-    
-    def forward(self, x):
-        # x shape: (batch, 1, n_mels, n_frames)
-        x = self.features(x)
-        x = self.classifier(x)
-        return x.squeeze(-1)
-
-
 class ResNetClassifier(nn.Module):
     """ResNet-based classifier for mel spectrograms."""
     
@@ -192,15 +141,13 @@ class MelDataset(Dataset):
 
 def get_model(model_name: str, n_mels: int = 128, n_frames: int = 216):
     """Create model by name."""
-    if model_name == 'cnn2d':
-        return CNN2D(n_mels, n_frames)
-    elif model_name in ['resnet18', 'resnet34', 'resnet50']:
+    if model_name in ['resnet18', 'resnet34', 'resnet50']:
         return ResNetClassifier(model_name, pretrained=True)
     else:
-        raise ValueError(f"Unknown model: {model_name}")
+        raise ValueError(f"Unknown model: {model_name}. Available: resnet18, resnet34, resnet50")
 
 
-def train_model(X: np.ndarray, y: np.ndarray, model_name: str = 'cnn2d',
+def train_model(X: np.ndarray, y: np.ndarray, model_name: str = 'resnet18',
                 epochs: int = 50, batch_size: int = 32, lr: float = 1e-4,
                 X_external: np.ndarray = None, y_external: np.ndarray = None,
                 external_name: str = None, save_path: str = None):
@@ -409,8 +356,8 @@ def train_model(X: np.ndarray, y: np.ndarray, model_name: str = 'cnn2d',
 
 def main():
     parser = argparse.ArgumentParser(description='Train 2D CNN on mel spectrograms')
-    parser.add_argument('--model', type=str, default='cnn2d',
-                        choices=['cnn2d', 'resnet18', 'resnet34', 'resnet50'],
+    parser.add_argument('--model', type=str, default='resnet18',
+                        choices=['resnet18', 'resnet34', 'resnet50'],
                         help='Model architecture')
     parser.add_argument('--epochs', type=int, default=50)
     parser.add_argument('--batch_size', type=int, default=32)
@@ -457,7 +404,7 @@ def main():
             print(f"Warning: {e}")
     
     if args.compare_all:
-        models_to_test = ['cnn2d', 'resnet18']
+        models_to_test = ['resnet18', 'resnet34', 'resnet50']
         results = []
         
         for model_name in models_to_test:

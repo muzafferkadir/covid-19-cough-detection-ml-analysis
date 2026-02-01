@@ -41,8 +41,7 @@ checkpoints/
 *.pkl
 *.pickle
 
-# Results and Logs
-results/
+# Logs (results/ is kept for reproducibility)
 logs/
 *.log
 wandb/
@@ -78,3 +77,15 @@ desktop.ini
 # Others
 resources/
 Coswara-Data/
+Virufy-Data/
+
+# Log files
+*.txt
+!requirements.txt
+!README.txt
+
+# Paper materials (generated)
+paper/
+
+# GitHub config (local)
+.github/
