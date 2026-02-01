@@ -186,23 +186,100 @@ Tüm grafikler `paper/figures/` klasöründe mevcuttur:
 
 ---
 
-## 🚀 Kullanım
+## 🚀 Kurulum
 
-### Kurulum
+### Ön Gereksinimler
+
+- **Python 3.12+** (önerilir)
+- **Git** (veri setlerini klonlamak için)
+- **NVIDIA GPU** (opsiyonel, ama eğitim için önerilir)
+- **Disk Alanı:**
+  - Minimum: ~10GB (Coswara ~5GB, Virufy ~100MB, tek özellik seti)
+  - Tam ablation: ~60GB (tüm 30 deney kombinasyonu için cached features)
+
+### Hızlı Kurulum (Otomatik)
 
 ```powershell
-# Repository'yi klonla
+# 1. Repository'yi klonla
 git clone <repo-url>
 cd anomali
 
-# Virtual environment oluştur
+# 2. Virtual environment oluştur
+py -3.12 -m venv venv
+.\venv\Scripts\Activate.ps1  # Windows
+# source venv/bin/activate   # Linux/Mac
+
+# 3. Otomatik kurulum (requirements + datasets + preprocessing)
+python setup.py
+```
+
+Setup scripti şunları yapar:
+- ✅ Python paketlerini yükler (requirements.txt)
+- ✅ Coswara ve Virufy veri setlerini indirir (~5GB)
+- ✅ Gerekli dizinleri oluşturur
+- ✅ Özellik çıkarma işlemini başlatır
+
+### Manuel Kurulum
+
+Setup scripti kullanmak istemezseniz:
+
+```powershell
+# 1. Virtual environment oluştur ve aktive et
 py -3.12 -m venv venv
 .\venv\Scripts\Activate.ps1
 
-# Bağımlılıkları yükle
+# 2. Temel paketleri yükle
 pip install -r requirements.txt
+
+# 3. PyTorch CUDA (GPU desteği için - opsiyonel)
 pip install torch --index-url https://download.pytorch.org/whl/cu121
+
+# 4. Setup scripti ile devam et (veri setleri + preprocessing)
+python setup.py --skip-requirements
 ```
+
+**Not:** Veri setlerini ve özellikleri manuel indirmek/çıkarmak isterseniz:
+```powershell
+# Veri setleri
+git clone --depth 1 https://github.com/iiscleap/Coswara-Data.git
+git clone --depth 1 https://github.com/virufy/virufy-data.git Virufy-Data
+
+# Özellik çıkarma (her kombinasyon için ~2GB, toplam ~60GB)
+python preprocess.py --feature_set delta        # Coswara preprocessed
+python preprocess.py --feature_set delta --no_preprocess  # Coswara raw
+python preprocess_virufy.py --feature_set delta  # Virufy
+# Diğer feature_set'ler: baseline, flatness, full
+```
+
+### Setup Parametreleri
+
+```powershell
+python setup.py --help
+```
+
+| Parametre | Açıklama |
+|-----------|----------|
+| `--dataset coswara` | Sadece Coswara indir |
+| `--dataset virufy` | Sadece Virufy indir |
+| `--dataset both` | Her iki veri seti (varsayılan) |
+| `--skip-clone` | Git clone atla (veri setleri varsa) |
+| `--skip-extract` | Ses dosyası çıkarmayı atla |
+| `--skip-preprocess` | Özellik çıkarmayı atla |
+| `--skip-requirements` | pip install atla |
+
+### Kurulum Doğrulama
+
+```powershell
+# Python ve PyTorch kontrolü
+python -c "import torch; print(f'PyTorch: {torch.__version__}, CUDA: {torch.cuda.is_available()}')"
+
+# Veri seti kontrolü
+python -c "import pandas as pd; df = pd.read_csv('Coswara-Data/combined_data.csv'); print(f'Coswara: {len(df)} kayıt')"
+```
+
+---
+
+## 🧪 Kullanım
 
 ### Tüm Deneyleri Çalıştırma
 
